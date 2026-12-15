@@ -51,6 +51,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload Cargo.lock
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 7
+
   smoke:
     name: smoke test the release binary
     needs: check
