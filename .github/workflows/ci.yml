@@ -189,18 +189,21 @@ jobs:
         with:
           targets: aarch64-linux-android
 
-      - name: Install cargo-ndk
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-ndk
-
       - name: Build arm64-v8a release binary
         run: |
           set -euo pipefail
           curl -fsSL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
           unzip -q ndk.zip
-          export ANDROID_NDK_HOME="$PWD/android-ndk-r26d"
-          cargo ndk -t arm64-v8a -o dist build --release --locked
+          ndk="$PWD/android-ndk-r26d/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC_aarch64_linux_android="$ndk/aarch64-linux-android21-clang"
+          export CXX_aarch64_linux_android="$ndk/aarch64-linux-android21-clang++"
+          export AR_aarch64_linux_android="$ndk/llvm-ar"
+          export RANLIB_aarch64_linux_android="$ndk/llvm-ranlib"
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$ndk/aarch64-linux-android21-clang"
+          cargo build --target aarch64-linux-android --release --locked
+          mkdir -p dist/arm64-v8a
+          cp target/aarch64-linux-android/release/freeflow dist/arm64-v8a/freeflow
+          file dist/arm64-v8a/freeflow
 
       - name: Upload Android binary
         uses: actions/upload-artifact@v4
