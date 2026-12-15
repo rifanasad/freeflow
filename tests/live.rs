@@ -169,6 +169,61 @@ async fn live_chat_completion_returns_a_real_answer() {
     assert!(snapshot.upstream_ok >= 1, "{snapshot:?}");
 }
 
+/// The OpenCode Zen lane must answer an `oc/*` model itself.
+///
+/// Fallback stays enabled, so if the gate rejects or drops the request the
+/// ladder falls through to Kilo and the answer carries a `kilo/` label; the
+/// `oc/` assertion below then fails and the log says the Zen lane did not
+/// answer. A pass therefore proves the Zen lane end to end, not the fallback.
+#[tokio::test]
+#[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
+async fn live_opencode_zen_answers_an_opencode_model() {
+    let (base, app) = start_gateway().await;
+    let Some(oc_model) = app
+        .catalog
+        .snapshot()
+        .iter()
+        .find(|model| model.prefix == "oc")
+        .map(|model| model.id.clone())
+    else {
+        panic!("no oc/* model in the live catalogue");
+    };
+
+    let response = client()
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({
+            "model": oc_model,
+            "messages": [{"role": "user", "content": "Reply with exactly: ok"}],
+            "max_tokens": 256,
+            "temperature": 0.0
+        }))
+        .send()
+        .await
+        .expect("send");
+    let status = response.status();
+    let label = response
+        .headers()
+        .get("x-freeflow-model")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let text = response.text().await.expect("text");
+    assert_eq!(status, StatusCode::OK, "model={label} body: {text}");
+    let body: Value = serde_json::from_str(&text).expect("json body");
+    let message = &body["choices"][0]["message"];
+    assert!(
+        label.starts_with("oc/"),
+        "the OpenCode Zen lane did not answer {oc_model}; fell back to {label:?}"
+    );
+    assert!(message_has_output(message), "empty zen completion: {body}");
+    eprintln!(
+        "live zen completion via {label}: content={:?}",
+        message["content"].as_str().unwrap_or("")
+    );
+    let snapshot = app.metrics.snapshot();
+    assert!(snapshot.upstream_ok >= 1, "{snapshot:?}");
+}
+
 #[tokio::test]
 #[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
 async fn live_unknown_model_falls_back_to_a_real_upstream() {
