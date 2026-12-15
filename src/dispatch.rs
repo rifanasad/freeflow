@@ -470,10 +470,9 @@ fn tee(response: Response, first: Bytes, metrics: Arc<Metrics>) -> Body {
         Ok::<Bytes, std::io::Error>(first)
     });
     let tail = response.bytes_stream().map(move |item| {
-        item.map(|chunk| {
+        item.inspect(|chunk| {
             metrics.add_upstream_bytes(chunk.len() as u64);
             metrics.add_client_bytes(chunk.len() as u64);
-            chunk
         })
         .map_err(std::io::Error::other)
     });
