@@ -292,3 +292,84 @@ async fn live_admin_surface_and_metrics() {
     let body: Value = proxies.json().await.expect("json");
     assert_eq!(body["count"], json!(0));
 }
+
+/// A free proxy list is mostly dead, so the gateway must not depend on it.
+///
+/// The pool is filled with the real remote lists and verification is on; the
+/// request still has to be answered, through a verified proxy or through the
+/// direct fallback.
+#[tokio::test]
+#[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
+async fn live_completion_survives_a_dead_proxy_pool() {
+    require_live();
+    let mut config = Config::default();
+    config.server.bind = "127.0.0.1:0".to_string();
+    config.server.request_timeout_secs = 240;
+    config.egress.direct = true;
+    config.egress.require_verified = true;
+    config.egress.refresh_secs = 0;
+    config.egress.probe_interval_secs = 0;
+    config.routing.rpm_per_egress = 30;
+    config.routing.attempts_per_model = 2;
+    config.routing.backoff_ms = 200;
+    config.routing.max_backoff_ms = 2_000;
+    config.validate().expect("config");
+
+    let app = App::new(config, PathBuf::from("live.toml"))
+        .await
+        .expect("app");
+    let report = app.refresh_all().await;
+    eprintln!(
+        "live proxy refresh: proxies={} sources_ok={} sources_failed={} verified={}",
+        report.proxies, report.sources_ok, report.sources_failed, report.verified_proxies
+    );
+
+    let router = api::router(Arc::clone(&app)).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.expect("serve");
+    });
+
+    let response = client()
+        .post(format!("http://{addr}/v1/chat/completions"))
+        .json(&json!({
+            "model": "auto",
+            "messages": [{"role": "user", "content": "Say hi in one word."}],
+            "max_tokens": 256,
+            "temperature": 0.0
+        }))
+        .send()
+        .await
+        .expect("send");
+    let status = response.status();
+    let label = response
+        .headers()
+        .get("x-freeflow-model")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let text = response.text().await.expect("text");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "completion through a dead proxy pool failed (model={label}): {text}"
+    );
+    let body: Value = serde_json::from_str(&text).expect("json body");
+    assert!(
+        body["choices"][0]["message"].is_object(),
+        "no OpenAI completion envelope: {body}"
+    );
+    let snapshot = app.metrics.snapshot();
+    assert!(
+        snapshot.proxy_attempts + snapshot.direct_attempts > 0,
+        "no egress was used: {snapshot:?}"
+    );
+    eprintln!(
+        "live completion through the dead pool answered by {label}: \
+         proxy_attempts={} direct_attempts={} verified={}",
+        snapshot.proxy_attempts,
+        snapshot.direct_attempts,
+        app.pool.verified_count().await
+    );
+}

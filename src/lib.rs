@@ -12,6 +12,7 @@
 //! * [`cache`] — TTL cache plus request coalescing (singleflight).
 //! * [`catalog`] — provider model catalog with static bootstrap fallback.
 //! * [`egress`] — pooled reqwest clients, one per proxy.
+//! * [`probe`] — liveness probes that decide which proxy may be leased.
 //! * [`proxy`] — free proxy discovery, scoring and rotation.
 //! * [`ratelimit`] — per-egress token buckets that pre-empt `429`s.
 //! * [`metrics`] — lock-free counters in Prometheus text format.
@@ -27,6 +28,7 @@ pub mod error;
 pub mod identity;
 pub mod metrics;
 pub mod model;
+pub mod probe;
 pub mod proxy;
 pub mod ratelimit;
 

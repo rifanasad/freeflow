@@ -128,6 +128,19 @@ pub struct EgressConfig {
     pub attempt_timeout_secs: u64,
     /// Refuse to start an attempt when fewer than this many proxies are usable.
     pub min_available: usize,
+    /// URL used to verify that a proxy really carries traffic. Empty disables
+    /// verification, and every proxy is then leased without a probe.
+    pub probe_url: String,
+    /// Maximum number of proxies probed at the same time.
+    pub probe_concurrency: usize,
+    /// Budget for one proxy probe, connect plus response.
+    pub probe_timeout_secs: u64,
+    /// Proxies probed per verification cycle.
+    pub probe_batch: usize,
+    /// Seconds between verification cycles. Zero disables the periodic cycle.
+    pub probe_interval_secs: u64,
+    /// Only lease proxies that passed a probe.
+    pub require_verified: bool,
 }
 
 impl Default for EgressConfig {
@@ -148,6 +161,12 @@ impl Default for EgressConfig {
             connect_timeout_secs: 6,
             attempt_timeout_secs: 90,
             min_available: 1,
+            probe_url: "https://opencode.ai/zen/v1/models".to_string(),
+            probe_concurrency: 32,
+            probe_timeout_secs: 5,
+            probe_batch: 120,
+            probe_interval_secs: 120,
+            require_verified: true,
         }
     }
 }
@@ -312,6 +331,19 @@ impl Config {
                 }
             }
         }
+        if let Ok(value) = std::env::var("FREEFLOW_PROBE_URL") {
+            self.egress.probe_url = value.trim().to_string();
+        }
+        if let Ok(value) = std::env::var("FREEFLOW_REQUIRE_VERIFIED") {
+            self.egress.require_verified = parse_bool(&value).unwrap_or(self.egress.require_verified);
+        }
+        if let Ok(value) = std::env::var("FREEFLOW_PROBE_BATCH") {
+            if let Ok(batch) = value.parse::<usize>() {
+                if batch > 0 {
+                    self.egress.probe_batch = batch;
+                }
+            }
+        }
         if let Ok(value) = std::env::var("FREEFLOW_PROXY_SOURCES") {
             let sources: Vec<String> = value
                 .split(',')
@@ -358,6 +390,21 @@ impl Config {
             return Err(Error::Config(
                 "attempt_timeout_secs must be > 0".to_string(),
             ));
+        }
+        if !self.egress.probe_url.trim().is_empty() {
+            if self.egress.probe_concurrency == 0 {
+                return Err(Error::Config(
+                    "probe_concurrency must be > 0".to_string(),
+                ));
+            }
+            if self.egress.probe_batch == 0 {
+                return Err(Error::Config("probe_batch must be > 0".to_string()));
+            }
+            if self.egress.probe_timeout_secs == 0 {
+                return Err(Error::Config(
+                    "probe_timeout_secs must be > 0".to_string(),
+                ));
+            }
         }
         if self.enabled_providers().is_empty() {
             return Err(Error::Config("no enabled provider".to_string()));

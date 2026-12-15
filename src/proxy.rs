@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -122,6 +122,8 @@ pub struct PoolLimits {
     pub cooldown_secs: u64,
     /// Consecutive failures before resting.
     pub max_failures: u32,
+    /// Only verified proxies may be leased.
+    pub require_verified: bool,
 }
 
 impl From<&EgressConfig> for PoolLimits {
@@ -131,6 +133,7 @@ impl From<&EgressConfig> for PoolLimits {
             per_proxy_concurrency: config.per_proxy_concurrency.max(1),
             cooldown_secs: config.cooldown_secs,
             max_failures: config.max_failures.max(1),
+            require_verified: config.require_verified,
         }
     }
 }
@@ -144,6 +147,9 @@ pub struct ProxyEntry {
     latency_ms: AtomicU64,
     cooldown_until: AtomicU64,
     inflight: AtomicU32,
+    verified: AtomicBool,
+    verified_at: AtomicU64,
+    probe_latency_ms: AtomicU64,
 }
 
 impl ProxyEntry {
@@ -155,6 +161,9 @@ impl ProxyEntry {
             latency_ms: AtomicU64::new(0),
             cooldown_until: AtomicU64::new(0),
             inflight: AtomicU32::new(0),
+            verified: AtomicBool::new(false),
+            verified_at: AtomicU64::new(0),
+            probe_latency_ms: AtomicU64::new(0),
         }
     }
 
@@ -198,6 +207,21 @@ impl ProxyEntry {
         self.cooldown_until.load(Ordering::Relaxed).saturating_sub(now)
     }
 
+    /// Whether the endpoint passed a liveness probe.
+    pub fn verified(&self) -> bool {
+        self.verified.load(Ordering::Relaxed)
+    }
+
+    /// Unix timestamp of the last successful probe, zero when never probed.
+    pub fn verified_at(&self) -> u64 {
+        self.verified_at.load(Ordering::Relaxed)
+    }
+
+    /// Round-trip time measured by the last probe, in milliseconds.
+    pub fn probe_latency_ms(&self) -> u64 {
+        self.probe_latency_ms.load(Ordering::Relaxed)
+    }
+
     fn available(&self, now: u64, limits: PoolLimits) -> bool {
         let cooldown = self.cooldown_until.load(Ordering::Relaxed);
         if cooldown > now {
@@ -206,7 +230,28 @@ impl ProxyEntry {
         if self.failures.load(Ordering::Relaxed) >= limits.max_failures {
             return false;
         }
+        if limits.require_verified && !self.verified() {
+            return false;
+        }
         self.inflight.load(Ordering::Relaxed) < limits.per_proxy_concurrency
+    }
+
+    /// Record a successful probe: the endpoint carries traffic again.
+    fn mark_verified(&self, latency_ms: u64) {
+        self.verified.store(true, Ordering::Relaxed);
+        self.verified_at.store(unix_now(), Ordering::Relaxed);
+        self.probe_latency_ms.store(latency_ms, Ordering::Relaxed);
+        self.failures.store(0, Ordering::Relaxed);
+        self.cooldown_until.store(0, Ordering::Relaxed);
+    }
+
+    /// Record a failed probe: the endpoint is dead until it passes another one.
+    fn mark_unverified(&self, cooldown_secs: u64) {
+        self.verified.store(false, Ordering::Relaxed);
+        self.verified_at.store(0, Ordering::Relaxed);
+        self.failures.store(u32::MAX, Ordering::Relaxed);
+        let until = unix_now().saturating_add(cooldown_secs);
+        self.cooldown_until.store(until, Ordering::Relaxed);
     }
 
     fn note_success(&self, latency: Duration) {
@@ -274,6 +319,8 @@ pub struct ProxyStat {
 pub struct ProxyPool {
     entries: RwLock<Vec<Arc<ProxyEntry>>>,
     limits: RwLock<PoolLimits>,
+    /// Rotation cursor for the verification sweep.
+    probe_cursor: AtomicUsize,
 }
 
 impl ProxyPool {
@@ -282,6 +329,7 @@ impl ProxyPool {
         Self {
             entries: RwLock::new(Vec::new()),
             limits: RwLock::new(limits),
+            probe_cursor: AtomicUsize::new(0),
         }
     }
 
@@ -315,6 +363,71 @@ impl ProxyPool {
             .iter()
             .filter(|entry| entry.available(now, limits))
             .count()
+    }
+
+    /// Number of proxies that passed a liveness probe.
+    pub async fn verified_count(&self) -> usize {
+        self.entries
+            .read()
+            .await
+            .iter()
+            .filter(|entry| entry.verified())
+            .count()
+    }
+
+    /// Mark one proxy as alive after a successful probe.
+    ///
+    /// Returns false when the entry is no longer in the pool.
+    pub async fn mark_verified(&self, key: &str, latency_ms: u64) -> bool {
+        let entries = self.entries.read().await;
+        let Some(entry) = entries.iter().find(|entry| entry.key() == key) else {
+            return false;
+        };
+        entry.mark_verified(latency_ms);
+        true
+    }
+
+    /// Mark one proxy as dead and park it for the cooldown.
+    ///
+    /// Returns false when the entry is no longer in the pool.
+    pub async fn mark_unverified(&self, key: &str, cooldown_secs: u64) -> bool {
+        let entries = self.entries.read().await;
+        let Some(entry) = entries.iter().find(|entry| entry.key() == key) else {
+            return false;
+        };
+        entry.mark_unverified(cooldown_secs);
+        true
+    }
+
+    /// Entries to probe next, rotating through the pool.
+    ///
+    /// The cursor advances by `limit` on every call, so consecutive sweeps
+    /// cover different windows and every endpoint is eventually probed.
+    pub async fn candidates_for_verification(&self, limit: usize) -> Vec<ProxySpec> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let now = unix_now();
+        let entries = self.entries.read().await;
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        let start = self.probe_cursor.fetch_add(limit, Ordering::Relaxed) % entries.len();
+        let mut out = Vec::with_capacity(limit.min(entries.len()));
+        let rotated = entries.iter().skip(start).chain(entries.iter().take(start));
+        for entry in rotated {
+            if entry.inflight.load(Ordering::Relaxed) > 0 {
+                continue;
+            }
+            if entry.cooldown_until.load(Ordering::Relaxed) > now {
+                continue;
+            }
+            out.push(entry.spec.clone());
+            if out.len() >= limit {
+                break;
+            }
+        }
+        out
     }
 
     /// Insert new proxies, deduplicated by scheme/host/port.
@@ -449,6 +562,14 @@ impl Lease {
     /// Record a failure that parks the proxy immediately.
     pub fn hard_failure(&self, cooldown_secs: u64) {
         self.entry.note_hard_failure(cooldown_secs);
+    }
+
+    /// Record a transport failure: the endpoint never answered.
+    ///
+    /// The proxy is parked at once and loses its verified flag, so a dead
+    /// address is never leased again before it passes a fresh probe.
+    pub fn transport_failure(&self, cooldown_secs: u64) {
+        self.entry.mark_unverified(cooldown_secs);
     }
 }
 
@@ -760,6 +881,7 @@ mod tests {
             per_proxy_concurrency: 2,
             cooldown_secs: 5,
             max_failures: 2,
+            require_verified: false,
         }));
         let body = "1.2.3.4:8080\n1.2.3.4:8080\n5.6.7.8:3128\n";
         let retained = pool.ingest(body, "test").await;
@@ -774,6 +896,7 @@ mod tests {
             per_proxy_concurrency: 1,
             cooldown_secs: 30,
             max_failures: 1,
+            require_verified: false,
         }));
         pool.ingest("1.2.3.4:8080", "test").await;
         let lease = pool.pick().await.expect("lease");
@@ -791,6 +914,7 @@ mod tests {
             per_proxy_concurrency: 1,
             cooldown_secs: 30,
             max_failures: 3,
+            require_verified: false,
         }));
         pool.ingest("1.2.3.4:8080", "test").await;
         let lease = pool.pick().await.expect("lease");
@@ -798,6 +922,60 @@ mod tests {
         lease.success(Duration::from_millis(120));
         drop(lease);
         assert_eq!(pool.available().await, 1);
+    }
+
+    #[tokio::test]
+    async fn unverified_proxy_is_not_leasable_until_it_is_probed() {
+        let pool = Arc::new(ProxyPool::new(PoolLimits {
+            max_proxies: 4,
+            per_proxy_concurrency: 1,
+            cooldown_secs: 30,
+            max_failures: 3,
+            require_verified: true,
+        }));
+        pool.ingest("1.2.3.4:8080", "test").await;
+        assert_eq!(pool.available().await, 0, "list membership is not liveness");
+        assert!(pool.pick().await.is_none());
+        assert!(pool.mark_verified("http://1.2.3.4:8080", 42).await);
+        assert_eq!(pool.verified_count().await, 1);
+        assert_eq!(pool.available().await, 1);
+        assert!(pool.pick().await.is_some());
+    }
+
+    #[tokio::test]
+    async fn transport_failure_parks_the_proxy_and_clears_verification() {
+        let pool = Arc::new(ProxyPool::new(PoolLimits {
+            max_proxies: 4,
+            per_proxy_concurrency: 1,
+            cooldown_secs: 30,
+            max_failures: 3,
+            require_verified: true,
+        }));
+        pool.ingest("1.2.3.4:8080", "test").await;
+        pool.mark_verified("http://1.2.3.4:8080", 10).await;
+        let lease = pool.pick().await.expect("lease");
+        lease.transport_failure(30);
+        drop(lease);
+        assert_eq!(pool.verified_count().await, 0);
+        assert_eq!(pool.available().await, 0);
+        assert!(pool.pick().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn verification_candidates_rotate_through_the_pool() {
+        let pool = Arc::new(ProxyPool::new(PoolLimits {
+            max_proxies: 10,
+            per_proxy_concurrency: 1,
+            cooldown_secs: 30,
+            max_failures: 3,
+            require_verified: false,
+        }));
+        pool.ingest("1.2.3.4:8080\n5.6.7.8:3128\n9.10.11.12:8000", "test").await;
+        let first = pool.candidates_for_verification(2).await;
+        let second = pool.candidates_for_verification(2).await;
+        assert_eq!(first.len(), 2, "{first:?}");
+        assert_eq!(second.len(), 2, "{second:?}");
+        assert_ne!(first[0].key(), second[0].key());
     }
 
     #[test]

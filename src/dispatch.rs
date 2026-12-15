@@ -271,15 +271,18 @@ async fn acquire(
     budget: Duration,
 ) -> Result<Option<Slot>> {
     let direct_budget = config.routing.attempts_per_egress.max(1);
+    let direct_ok = config.egress.direct && direct_used < direct_budget;
     for _ in 0..ACQUIRE_ROUNDS {
         if let Some(lease) = pick_proxy(app).await {
             return Ok(Some(Slot::Proxy(lease)));
         }
-        let direct_ok = config.egress.direct && direct_used < direct_budget;
         if direct_ok && app.limiter.try_take(DIRECT_KEY) {
             return Ok(Some(Slot::Direct));
         }
-        if !direct_ok && app.pool.len().await == 0 {
+        // Nothing can be leased right now. With verification on, waiting does
+        // not help: an endpoint that never answered has to be probed first,
+        // and direct egress is the path that works while that happens.
+        if config.egress.require_verified && app.pool.verified_count().await == 0 {
             return Ok(None);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
@@ -376,8 +379,18 @@ async fn send(
             }
         }
         Err(err) if err.retryable() => {
+            let transport = matches!(err, Error::Transport(_) | Error::Timeout(_));
+            if transport {
+                app.metrics.upstream_error();
+            }
             if let Slot::Proxy(lease) = &slot {
-                if matches!(err, Error::Upstream { status: 429, .. }) {
+                if transport {
+                    // The endpoint never answered: park it at once and drop
+                    // its verified flag, so a dead address is never leased
+                    // again before it passes a fresh probe.
+                    lease.transport_failure(config.egress.cooldown_secs);
+                    app.metrics.proxy_transport_error();
+                } else if matches!(err, Error::Upstream { status: 429, .. }) {
                     lease.hard_failure(config.egress.cooldown_secs);
                 } else {
                     lease.failure();
@@ -535,4 +548,39 @@ async fn pause(config: &Config, attempt: u32, deadline: Instant) -> Result<()> {
     }
     sleep(delay.min(remaining)).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A pool entry that never passed a probe must not be leased, and the
+    /// request has to go out directly instead of stalling behind dead proxies.
+    #[tokio::test]
+    async fn acquire_falls_back_to_direct_when_no_proxy_is_verified() {
+        let mut config = Config::default();
+        config.egress.direct = true;
+        config.egress.require_verified = true;
+        config.egress.sources.clear();
+        config.routing.attempts_per_egress = 1;
+        config.validate().expect("config");
+
+        let app = App::new(config, PathBuf::from("dispatch-test.toml"))
+            .await
+            .expect("app");
+        app.pool.ingest("1.2.3.4:8080", "test").await;
+        assert_eq!(app.pool.available().await, 0, "unverified proxy is leasable");
+
+        let live = app.config().await;
+        let budget = Duration::from_secs(5);
+        let deadline = Instant::now() + budget;
+        let slot = acquire(&app, &live, 0, deadline, budget)
+            .await
+            .expect("slot");
+        assert!(
+            matches!(slot, Some(Slot::Direct)),
+            "an unverified proxy was leased"
+        );
+    }
 }

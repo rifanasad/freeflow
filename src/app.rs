@@ -9,7 +9,7 @@ use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
@@ -107,6 +107,8 @@ pub struct RefreshReport {
     pub sources_failed: usize,
     /// Models in the catalog after the refresh.
     pub models: usize,
+    /// Proxies that passed a liveness probe.
+    pub verified_proxies: usize,
 }
 
 impl App {
@@ -258,6 +260,7 @@ impl App {
             sources_ok: proxies.1,
             sources_failed: proxies.2,
             models,
+            verified_proxies: self.pool.verified_count().await,
         };
 
         let mut state = self.refresh_state.lock().await;
@@ -320,42 +323,84 @@ impl App {
     }
 
     /// Start the refresh loop. The first cycle runs immediately so the pool is
-    /// populated before the first client request.
+    /// populated before the first client request, and the first verification
+    /// cycle runs right after it so only live endpoints can be leased.
     pub fn spawn_background(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         tokio::spawn(async move {
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            let interval = app.config().await.egress.refresh_secs;
+            let config = app.config().await;
+            let interval = config.egress.refresh_secs;
+            let probe_interval = config.egress.probe_interval_secs;
+            drop(config);
+
             let report = app.refresh_all().await;
             tracing::info!(
                 proxies = report.proxies,
+                verified_proxies = report.verified_proxies,
                 models = report.models,
                 sources_ok = report.sources_ok,
                 sources_failed = report.sources_failed,
                 "initial refresh"
             );
+            let probe = crate::probe::verify_cycle(&app).await;
+            tracing::info!(
+                probed = probe.probed,
+                verified = probe.verified,
+                failed = probe.failed,
+                "initial proxy verification"
+            );
             drop(app);
-            if interval == 0 {
-                return;
+
+            if interval > 0 {
+                tokio::spawn(refresh_loop(weak.clone(), interval));
             }
-            let mut ticker = tokio::time::interval(Duration::from_secs(interval.max(30)));
-            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            ticker.tick().await;
-            loop {
-                ticker.tick().await;
-                let Some(app) = weak.upgrade() else {
-                    break;
-                };
-                let report = app.refresh_all().await;
-                tracing::debug!(
-                    proxies = report.proxies,
-                    models = report.models,
-                    "refresh"
-                );
+            if probe_interval > 0 {
+                tokio::spawn(probe_loop(weak, probe_interval));
             }
         });
+    }
+}
+
+/// Refresh the proxy lists and the catalog on a fixed interval.
+async fn refresh_loop(weak: Weak<App>, interval: u64) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(interval.max(30)));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        let Some(app) = weak.upgrade() else {
+            break;
+        };
+        let report = app.refresh_all().await;
+        tracing::debug!(
+            proxies = report.proxies,
+            verified_proxies = report.verified_proxies,
+            models = report.models,
+            "refresh"
+        );
+    }
+}
+
+/// Re-prove proxy liveness on a fixed interval.
+async fn probe_loop(weak: Weak<App>, interval: u64) {
+    let mut ticker = tokio::time::interval(Duration::from_secs(interval.max(30)));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        let Some(app) = weak.upgrade() else {
+            break;
+        };
+        let report = crate::probe::verify_cycle(&app).await;
+        tracing::debug!(
+            probed = report.probed,
+            verified = report.verified,
+            failed = report.failed,
+            "proxy verification"
+        );
     }
 }
 

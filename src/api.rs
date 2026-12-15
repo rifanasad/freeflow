@@ -50,6 +50,7 @@ async fn readyz(State(app): State<Arc<App>>) -> Response {
         "uptime_secs": app.uptime(),
         "models": app.catalog.len(),
         "proxies": app.pool.len().await,
+        "verified_proxies": app.pool.verified_count().await,
     });
     (status, Json(payload)).into_response()
 }
@@ -70,6 +71,11 @@ async fn metrics(State(app): State<Arc<App>>) -> Response {
             "freeflow_pool_available",
             "Proxies usable right now",
             app.pool.available().await as u64,
+        ),
+        (
+            "freeflow_pool_verified",
+            "Proxies that passed a liveness probe",
+            app.pool.verified_count().await as u64,
         ),
         (
             "freeflow_cache_entries",
@@ -201,6 +207,8 @@ async fn stats(State(app): State<Arc<App>>, headers: HeaderMap) -> Result<Json<V
         "pool": {
             "proxies": app.pool.len().await,
             "available": app.pool.available().await,
+            "verified": app.pool.verified_count().await,
+            "require_verified": config.egress.require_verified,
             "last_refresh": app.last_pool_refresh(),
             "direct": config.egress.direct,
             "max_proxies": config.egress.max_proxies,

@@ -54,6 +54,19 @@ connect_timeout_secs = 6
 attempt_timeout_secs = 90
 # Refuse readiness when fewer than this many proxies are usable.
 min_available = 1
+# URL used to verify that a proxy really carries traffic. Empty disables
+# verification, and every proxy is then leased without a probe.
+probe_url = "https://opencode.ai/zen/v1/models"
+# Maximum number of proxies probed at the same time.
+probe_concurrency = 32
+# Budget for one proxy probe, connect plus response, seconds.
+probe_timeout_secs = 5
+# Proxies probed per verification cycle.
+probe_batch = 120
+# Seconds between verification cycles. 0 disables the periodic cycle.
+probe_interval_secs = 120
+# Only lease proxies that passed a probe.
+require_verified = true
 
 [cache]
 # Cache non-streaming completions.

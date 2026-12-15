@@ -33,6 +33,9 @@ pub struct Metrics {
     proxy_refreshes: AtomicU64,
     proxies_loaded: AtomicU64,
     catalog_refreshes: AtomicU64,
+    proxy_probe_ok: AtomicU64,
+    proxy_probe_fail: AtomicU64,
+    proxy_transport_errors: AtomicU64,
 }
 
 /// JSON view used by `/admin/stats`.
@@ -82,6 +85,12 @@ pub struct MetricsSnapshot {
     pub proxies_loaded: u64,
     /// Catalog refreshes.
     pub catalog_refreshes: u64,
+    /// Proxy liveness probes that succeeded.
+    pub proxy_probe_ok: u64,
+    /// Proxy liveness probes that failed.
+    pub proxy_probe_fail: u64,
+    /// Attempts that died in the transport layer on a proxy.
+    pub proxy_transport_errors: u64,
 }
 
 impl Metrics {
@@ -204,6 +213,21 @@ impl Metrics {
         Self::inc(&self.catalog_refreshes);
     }
 
+    /// One proxy answered a liveness probe.
+    pub fn proxy_probe_ok(&self) {
+        Self::inc(&self.proxy_probe_ok);
+    }
+
+    /// One proxy failed a liveness probe.
+    pub fn proxy_probe_fail(&self) {
+        Self::inc(&self.proxy_probe_fail);
+    }
+
+    /// One attempt died in the transport layer on a proxy.
+    pub fn proxy_transport_error(&self) {
+        Self::inc(&self.proxy_transport_errors);
+    }
+
     /// Copy of every counter.
     pub fn snapshot(&self) -> MetricsSnapshot {
         MetricsSnapshot {
@@ -229,6 +253,9 @@ impl Metrics {
             proxy_refreshes: self.proxy_refreshes.load(Ordering::Relaxed),
             proxies_loaded: self.proxies_loaded.load(Ordering::Relaxed),
             catalog_refreshes: self.catalog_refreshes.load(Ordering::Relaxed),
+            proxy_probe_ok: self.proxy_probe_ok.load(Ordering::Relaxed),
+            proxy_probe_fail: self.proxy_probe_fail.load(Ordering::Relaxed),
+            proxy_transport_errors: self.proxy_transport_errors.load(Ordering::Relaxed),
         }
     }
 
@@ -236,7 +263,7 @@ impl Metrics {
     ///
     /// Gauge names must be unique; the caller owns their help strings.
     pub fn render(&self, version: &str, gauges: &[(&str, &str, u64)]) -> String {
-        let counters: [(&str, &str, u64); 22] = [
+        let counters: [(&str, &str, u64); 25] = [
             (
                 "freeflow_requests_total",
                 "Client requests received",
@@ -346,6 +373,21 @@ impl Metrics {
                 "freeflow_catalog_refreshes_total",
                 "Model catalog refreshes",
                 self.catalog_refreshes.load(Ordering::Relaxed),
+            ),
+            (
+                "freeflow_proxy_probe_ok_total",
+                "Proxy liveness probes that succeeded",
+                self.proxy_probe_ok.load(Ordering::Relaxed),
+            ),
+            (
+                "freeflow_proxy_probe_fail_total",
+                "Proxy liveness probes that failed",
+                self.proxy_probe_fail.load(Ordering::Relaxed),
+            ),
+            (
+                "freeflow_proxy_transport_errors_total",
+                "Attempts that died in the transport layer on a proxy",
+                self.proxy_transport_errors.load(Ordering::Relaxed),
             ),
         ];
 

@@ -5,6 +5,7 @@ effectively unlimited access to **free** model tiers by treating every rate
 limit as a variable it can move:
 
 - **per-IP limits** → a rotating pool of free egress proxies; on `429`/`403`/`5xx` the attempt moves to another proxy, and a proxy that answers `429` is parked for a cooldown;
+- **dead proxies** → every endpoint is probed before it may be leased, a transport failure parks it at once, and the gateway falls back to direct egress while the pool is still unproven;
 - **per-model limits** → the virtual `auto` model expands to an ordered candidate chain and falls through to the next free model when one is exhausted;
 - **per-account limits** → requests carry a fresh OpenCode CLI identity (project id + session id) per attempt;
 - **per-egress rpm** → a token bucket per proxy key spaces attempts out *before* the upstream answers `429`;
@@ -46,13 +47,15 @@ curl -sS http://127.0.0.1:8790/v1/chat/completions \
   -d '{"model":"auto","messages":[{"role":"user","content":"hi"}],"max_tokens":32}'
 ```
 
-Configuration: `config.example.toml` documents every field; environment overrides are `FREEFLOW_BIND`, `FREEFLOW_ADMIN_TOKEN`, `FREEFLOW_DIRECT`, `FREEFLOW_RPM`, `FREEFLOW_PROXY_SOURCES`, `FREEFLOW_MODELS`, plus `RUST_LOG`.
+Configuration: `config.example.toml` documents every field; environment overrides are `FREEFLOW_BIND`, `FREEFLOW_ADMIN_TOKEN`, `FREEFLOW_DIRECT`, `FREEFLOW_RPM`, `FREEFLOW_PROXY_SOURCES`, `FREEFLOW_PROBE_URL`, `FREEFLOW_REQUIRE_VERIFIED`, `FREEFLOW_PROBE_BATCH`, `FREEFLOW_MODELS`, plus `RUST_LOG`.
 
 ## How it stays fast and unblocked
 
 - One reqwest client per proxy, cached and bounded; direct client for control traffic.
 - Attempt ladder: `max_candidates` models × `attempts_per_model` attempts, each on a different scored proxy (latency, inflight, failure penalty), with exponential backoff capped by `max_backoff_ms` and an overall budget of `request_timeout_secs`.
 - Proxy lists from multiple free sources, deduplicated, public-IP-only (loopback/RFC1918 rejected), swept continuously.
+- **Verified pool**: list membership is not liveness. A background cycle probes a bounded batch of entries (`probe_batch`, `probe_concurrency` at once, `probe_timeout_secs` each) against `probe_url`; `200`, `401`, `403` and `429` count as a working tunnel, everything else parks the entry for `cooldown_secs`. With `require_verified = true` only proven endpoints are leased, so a dead list can no longer turn every request into a `502`.
+- **Direct fallback**: when no endpoint has passed a probe, requests go out directly instead of stalling behind dead proxies.
 - Model catalog refreshed in the background from each provider's `/models`, with the configured bootstrap models as fallback so routing works even when a listing is down.
 
 ## CI
@@ -61,7 +64,7 @@ Configuration: `config.example.toml` documents every field; environment override
 
 - `check` — `cargo clippy --locked --all-targets --all-features -- -D warnings`, `cargo test --locked` (offline unit tests), locked release build, binary artifact. `Cargo.lock` is committed, so every runner resolves the exact same dependency tree.
 - `smoke` — runs the release binary, checks health/readiness/models/metrics/admin auth/validation envelopes via curl.
-- `e2e` — **live, no mocks**: `FREEFLOW_LIVE_TESTS=1 cargo test --locked --test live -- --ignored` starts the gateway in-process and makes real chat completions (plain, streaming and fallback) against the real free upstreams, including a request for a model id that does not exist so the gateway has to fall through to a live candidate.
+- `e2e` — **live, no mocks**: `FREEFLOW_LIVE_TESTS=1 cargo test --locked --test live -- --ignored` starts the gateway in-process and makes real chat completions (plain, streaming and fallback) against the real free upstreams, including a request for a model id that does not exist so the gateway has to fall through to a live candidate, and a run with the real free proxy lists loaded where the gateway must still answer.
 - `android` — cross-compiles the locked release build for `arm64-v8a` (NDK r26d, minSdk 21) and publishes the `freeflow-android-arm64` artifact, so the gateway can be built entirely in Actions and then run on an Android/Termux host.
 
 Artifacts: `freeflow-linux-amd64` and `freeflow-android-arm64`.

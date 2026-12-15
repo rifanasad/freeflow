@@ -69,19 +69,27 @@ impl Egress {
             return Ok(Arc::clone(&self.direct));
         };
         let key = lease.key();
-        if let Some(client) = self.clients.read().await.get(&key) {
-            return Ok(Arc::clone(client));
-        }
         let url = lease
             .entry()
             .to_url()
             .ok_or_else(|| Error::Transport(format!("bad proxy url for {key}")))?;
-        let client = Arc::new(build_client(Some(url), self.connect_timeout)?);
+        self.client_for_url(&key, &url).await
+    }
+
+    /// Client for one proxy endpoint, cached by key.
+    ///
+    /// The liveness probe and the request path share this cache, so a probe
+    /// never builds a second client for an endpoint already in use.
+    pub async fn client_for_url(&self, key: &str, url: &str) -> Result<Arc<Client>> {
+        if let Some(client) = self.clients.read().await.get(key) {
+            return Ok(Arc::clone(client));
+        }
+        let client = Arc::new(build_client(Some(url.to_string()), self.connect_timeout)?);
         let mut clients = self.clients.write().await;
         if clients.len() >= MAX_CLIENTS {
             clients.clear();
         }
-        clients.insert(key, Arc::clone(&client));
+        clients.insert(key.to_string(), Arc::clone(&client));
         Ok(client)
     }
 }
