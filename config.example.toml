@@ -1,0 +1,97 @@
+[server]
+# Loopback by default; the gateway is meant to sit next to the client.
+bind = "127.0.0.1:8790"
+# Bearer token required on /admin/*. Empty means the admin surface is open,
+# which is only safe on loopback.
+admin_token = ""
+# Largest accepted request body, in bytes.
+max_body_bytes = 8388608
+# Largest accepted upstream response body for non-streaming replies.
+max_response_bytes = 33554432
+# Total wall-clock budget for one client request across all attempts.
+request_timeout_secs = 180
+
+[routing]
+# Explicit order for the virtual `auto` model. Empty means catalog order.
+auto_chain = []
+# Fall through to other free models when the requested one is exhausted.
+allow_fallback = true
+# Upper bound on candidate models tried for one request.
+max_candidates = 8
+# Attempts per candidate model, each preferring a different egress proxy.
+attempts_per_model = 3
+# Attempts allowed on the same (direct) egress before rotating.
+attempts_per_egress = 1
+# Base backoff between attempts, milliseconds.
+backoff_ms = 120
+# Cap on backoff after exponential growth, milliseconds.
+max_backoff_ms = 2000
+# Requests per minute allowed per egress endpoint.
+rpm_per_egress = 120
+
+[egress]
+# Send requests directly (no proxy) when the pool has nothing usable.
+direct = true
+# Remote lists of free proxies. Text, JSON arrays and JSON envelopes work.
+sources = [
+  "https://tiprouter.my.id/api/proxies?page=1&limit=10000",
+  "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
+  "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/all.txt",
+]
+# Seconds between background pool refreshes. 0 disables the refresher.
+refresh_secs = 180
+# Upper bound on retained proxies.
+max_proxies = 2500
+# Concurrent requests allowed through one proxy.
+per_proxy_concurrency = 4
+# Rest duration after repeated failures, seconds.
+cooldown_secs = 90
+# Consecutive failures before a proxy rests.
+max_failures = 3
+# Connect timeout for one upstream attempt, seconds.
+connect_timeout_secs = 6
+# Budget for one attempt up to the first response bytes, seconds.
+attempt_timeout_secs = 90
+# Refuse readiness when fewer than this many proxies are usable.
+min_available = 1
+
+[cache]
+# Cache non-streaming completions.
+enabled = true
+# Lifetime of a cached completion, seconds.
+ttl_secs = 60
+# Maximum retained completions before eviction.
+max_entries = 256
+
+[providers.opencode]
+prefix = "oc"
+base_url = "https://opencode.ai/inference/openai/v1"
+chat_path = "/chat/completions"
+models_url = "https://opencode.ai/zen/v1/models"
+api_key = "public"
+identity = true
+enabled = true
+headers = {}
+models = [
+  "deepseek-v4.1-flash-free",
+  "mimo-v2.6-flash-free",
+  "nemotron-3.5-lightning-free",
+  "hy4-flash-free",
+  "big-pickle",
+]
+
+[providers.kilo]
+prefix = "kilo"
+base_url = "https://api.kilo.ai/api/gateway"
+chat_path = "/chat/completions"
+models_url = "https://api.kilo.ai/api/gateway/models"
+api_key = "public"
+identity = false
+enabled = true
+headers = {}
+models = [
+  "nemotron-3.5-lightning:free",
+  "nemotron-3.5-super-vl:free",
+  "glm-5.3:free",
+  "free",
+]

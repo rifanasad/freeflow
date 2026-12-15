@@ -1,0 +1,197 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  check:
+    name: clippy, test, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Tests (offline unit tests; live tests are #[ignore]d)
+        run: cargo test --all-targets --all-features
+
+      - name: Release build
+        run: cargo build --release
+
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: freeflow-linux-amd64
+          path: target/release/freeflow
+          if-no-files-found: error
+          retention-days: 14
+
+  smoke:
+    name: smoke test the release binary
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: freeflow-linux-amd64
+          path: bin
+
+      - name: Start the gateway
+        env:
+          FREEFLOW_BIND: 127.0.0.1:8790
+          FREEFLOW_ADMIN_TOKEN: smoke-token
+          FREEFLOW_PROXY_SOURCES: "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt"
+        run: |
+          chmod +x bin/freeflow
+          ./bin/freeflow --version
+          ./bin/freeflow --check
+          nohup ./bin/freeflow > gateway.log 2>&1 &
+          for i in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:8790/healthz > /dev/null; then
+              echo "healthy after ${i} attempts"
+              exit 0
+            fi
+            sleep 0.2
+          done
+          echo "gateway never became healthy"
+          cat gateway.log
+          exit 1
+
+      - name: Health, readiness, models, metrics
+        run: |
+          set -euo pipefail
+          curl -fsS http://127.0.0.1:8790/healthz | tee health.json
+          curl -fsS http://127.0.0.1:8790/readyz | tee ready.json
+          curl -fsS http://127.0.0.1:8790/v1/models | tee models.json
+          curl -fsS http://127.0.0.1:8790/metrics | tee metrics.txt
+          python3 - <<'PY'
+          import json
+          health = json.load(open("health.json"))
+          ready = json.load(open("ready.json"))
+          models = json.load(open("models.json"))
+          assert health["ok"] is True, health
+          assert ready["ready"] is True, ready
+          ids = [m["id"] for m in models["data"]]
+          assert "auto" in ids, ids
+          assert any(i.startswith("oc/") for i in ids), ids
+          assert any(i.startswith("kilo/") for i in ids), ids
+          metrics = open("metrics.txt").read()
+          assert "# TYPE freeflow_requests_total counter" in metrics
+          assert "freeflow_info{" in metrics
+          assert "freeflow_pool_available" in metrics
+          print("health/ready/models/metrics ok:", ids)
+          PY
+
+      - name: Single model lookup and 404 shape
+        run: |
+          set -euo pipefail
+          first=$(python3 -c 'import json;print(json.load(open("models.json"))["data"][1]["id"])')
+          curl -fsS "http://127.0.0.1:8790/v1/models/$first" | tee one.json
+          python3 -c 'import json;d=json.load(open("one.json"));assert d["object"]=="model",d'
+          status=$(curl -s -o missing.json -w '%{http_code}' "http://127.0.0.1:8790/v1/models/nope/nothing")
+          test "$status" = "404"
+          python3 -c 'import json;d=json.load(open("missing.json"));assert d["error"]["type"]=="model_not_found",d'
+          echo "model lookup ok"
+
+      - name: Request validation errors keep the OpenAI envelope
+        run: |
+          set -euo pipefail
+          status=$(curl -s -o bad.json -w '%{http_code}' -X POST http://127.0.0.1:8790/v1/chat/completions \
+            -H 'content-type: application/json' -d '{"messages": []}')
+          test "$status" = "400"
+          python3 -c 'import json;d=json.load(open("bad.json"));assert d["error"]["type"]=="bad_request",d'
+          echo "400 envelope ok"
+
+      - name: Admin authentication
+        run: |
+          set -euo pipefail
+          status=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8790/admin/stats)
+          test "$status" = "401"
+          curl -fsS -H 'authorization: Bearer smoke-token' http://127.0.0.1:8790/admin/stats | tee stats.json
+          python3 -c 'import json;d=json.load(open("stats.json"));assert d["ready"] is True and "metrics" in d,d'
+          curl -fsS -H 'authorization: Bearer smoke-token' http://127.0.0.1:8790/admin/proxies | tee proxies.json
+          python3 -c 'import json;d=json.load(open("proxies.json"));assert "count" in d and "data" in d,d'
+          curl -fsS -X POST -H 'authorization: Bearer smoke-token' http://127.0.0.1:8790/admin/refresh | tee refresh.json
+          python3 -c 'import json;d=json.load(open("refresh.json"));assert d["models"]>=1,d;print("refresh:",d)'
+          echo "admin ok"
+
+      - name: Gateway log
+        if: always()
+        run: tail -n 200 gateway.log || true
+
+  e2e:
+    name: live tests against the real free upstreams (no mocks)
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: e2e
+
+      - name: Run live integration tests (real network, real 429 fallback)
+        env:
+          FREEFLOW_LIVE_TESTS: "1"
+        run: cargo test --test live -- --ignored --nocapture --test-threads=1
+
+  release:
+    name: publish release binary
+    needs: check
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: freeflow-linux-amd64
+          path: dist
+
+      - name: Package
+        run: |
+          mkdir -p out
+          cp dist/freeflow out/freeflow-linux-amd64
+          chmod +x out/freeflow-linux-amd64
+          (cd out && sha256sum freeflow-linux-amd64 > SHA256SUMS)
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/freeflow-linux-amd64
+            out/SHA256SUMS
+          fail_on_unmatched_files: true

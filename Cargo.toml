@@ -1,0 +1,50 @@
+[package]
+name = "freeflow"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.77"
+license = "MIT"
+description = "OpenAI-compatible gateway that spreads free-model traffic across a rotating pool of free egress proxies"
+repository = "https://github.com/rifanasad/freeflow"
+keywords = ["openai", "gateway", "proxy", "llm", "rust"]
+categories = ["network-programming", "web-programming::http-server"]
+
+[dependencies]
+axum = { version = "0.7", features = ["macros"] }
+base64 = "0.22"
+bytes = "1"
+futures-util = "0.3"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = [
+    "rustls-tls",
+    "gzip",
+    "brotli",
+    "deflate",
+    "json",
+    "socks",
+    "stream",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

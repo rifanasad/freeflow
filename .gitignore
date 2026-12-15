@@ -1,0 +1,5 @@
+/target
+/dist
+*.log
+.freeflow.toml
+.DS_Store

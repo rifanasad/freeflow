@@ -1,0 +1,68 @@
+# freeflow
+
+An OpenAI-compatible gateway, written in 100% Rust, that gives a local client
+effectively unlimited access to **free** model tiers by treating every rate
+limit as a variable it can move:
+
+- **per-IP limits** → a rotating pool of free egress proxies; on `429`/`403`/`5xx` the attempt moves to another proxy, and a proxy that answers `429` is parked for a cooldown;
+- **per-model limits** → the virtual `auto` model expands to an ordered candidate chain and falls through to the next free model when one is exhausted;
+- **per-account limits** → requests carry a fresh OpenCode CLI identity (project id + session id) per attempt;
+- **per-egress rpm** → a token bucket per proxy key spaces attempts out *before* the upstream answers `429`;
+- **duplicate prompts** → non-streaming completions are cached (TTL) and identical concurrent requests are coalesced into one upstream call (singleflight);
+- **streaming** → the client only gets a committed `200` after the first upstream chunk arrived, so a dead proxy never produces a half-open SSE stream.
+
+All building and testing happens in GitHub Actions on this public repo; nothing is compiled locally on the client.
+
+## Endpoints
+
+| Route | Description |
+| --- | --- |
+| `POST /v1/chat/completions` | OpenAI-compatible chat completions (streaming and not) |
+| `GET /v1/models` | Live catalog plus the virtual `auto` model |
+| `GET /v1/models/:id` | One model entry |
+| `GET /healthz` | Liveness |
+| `GET /readyz` | Readiness (catalog populated, egress available) |
+| `GET /metrics` | Prometheus text exposition |
+| `GET /admin/stats` | Counters + component state (bearer-protected when `admin_token` is set) |
+| `POST /admin/reload` | Reload the config file without restart |
+| `POST /admin/refresh` | Refresh proxy lists and model catalog now |
+| `GET /admin/proxies` | Proxy health snapshot |
+
+Every completion response carries `x-freeflow-model` (which candidate produced it) and, for non-streaming replies, `x-freeflow-cache: hit|miss`.
+
+## Run
+
+```sh
+freeflow --check                 # validate freeflow.toml (or defaults)
+freeflow                         # serve on 127.0.0.1:8790
+freeflow --config my.toml        # custom config
+```
+
+Point your OpenAI-compatible client at `http://127.0.0.1:8790/v1` and use model `auto` (or any `oc/...` / `kilo/...` id). Example:
+
+```sh
+curl -sS http://127.0.0.1:8790/v1/chat/completions \
+  -H 'content-type: application/json' \
+  -d '{"model":"auto","messages":[{"role":"user","content":"hi"}],"max_tokens":32}'
+```
+
+Configuration: `config.example.toml` documents every field; environment overrides are `FREEFLOW_BIND`, `FREEFLOW_ADMIN_TOKEN`, `FREEFLOW_DIRECT`, `FREEFLOW_RPM`, `FREEFLOW_PROXY_SOURCES`, `FREEFLOW_MODELS`, plus `RUST_LOG`.
+
+## How it stays fast and unblocked
+
+- One reqwest client per proxy, cached and bounded; direct client for control traffic.
+- Attempt ladder: `max_candidates` models × `attempts_per_model` attempts, each on a different scored proxy (latency, inflight, failure penalty), with exponential backoff capped by `max_backoff_ms` and an overall budget of `request_timeout_secs`.
+- Proxy lists from multiple free sources, deduplicated, public-IP-only (loopback/RFC1918 rejected), swept continuously.
+- Model catalog refreshed in the background from each provider's `/models`, with the configured bootstrap models as fallback so routing works even when a listing is down.
+
+## CI
+
+`.github/workflows/ci.yml`:
+
+- `check` — `cargo clippy --all-targets -- -D warnings`, `cargo test` (offline unit tests), release build, binary artifact.
+- `smoke` — runs the release binary, checks health/readiness/models/metrics/admin auth/validation envelopes via curl.
+- `e2e` — **live, no mocks**: `FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored` starts the gateway in-process and makes real chat completions (plain and streaming) against the real free upstreams, exercising the real 429-fallback path.
+
+## License
+
+MIT
