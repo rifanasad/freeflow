@@ -6,6 +6,7 @@
 //! and perfectly adequate because free proxies churn anyway.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::{Client, Proxy};
@@ -20,8 +21,8 @@ const MAX_CLIENTS: usize = 512;
 /// Client registry.
 #[derive(Debug)]
 pub struct Egress {
-    direct: Client,
-    clients: RwLock<HashMap<String, Client>>,
+    direct: Arc<Client>,
+    clients: RwLock<HashMap<String, Arc<Client>>>,
     connect_timeout: Duration,
     attempt_timeout: Duration,
 }
@@ -29,7 +30,7 @@ pub struct Egress {
 impl Egress {
     /// Build the direct client and an empty proxy cache.
     pub fn new(connect_timeout: Duration, attempt_timeout: Duration) -> Result<Self> {
-        let direct = build_client(None, connect_timeout)?;
+        let direct = Arc::new(build_client(None, connect_timeout)?);
         Ok(Self {
             direct,
             clients: RwLock::new(HashMap::new()),
@@ -39,8 +40,8 @@ impl Egress {
     }
 
     /// Direct client, used for catalog and proxy-list downloads.
-    pub fn direct(&self) -> Client {
-        self.direct.clone()
+    pub fn direct(&self) -> Arc<Client> {
+        Arc::clone(&self.direct)
     }
 
     /// Budget for one non-streaming attempt, and for the first byte of a
@@ -57,30 +58,30 @@ impl Egress {
     ) -> Result<()> {
         self.connect_timeout = connect_timeout;
         self.attempt_timeout = attempt_timeout;
-        self.direct = build_client(None, connect_timeout)?;
+        self.direct = Arc::new(build_client(None, connect_timeout)?);
         self.clients.get_mut().clear();
         Ok(())
     }
 
     /// Client for one egress. `None` means direct.
-    pub async fn client_for(&self, lease: Option<&Lease>) -> Result<Client> {
+    pub async fn client_for(&self, lease: Option<&Lease>) -> Result<Arc<Client>> {
         let Some(lease) = lease else {
-            return Ok(self.direct.clone());
+            return Ok(Arc::clone(&self.direct));
         };
         let key = lease.key();
         if let Some(client) = self.clients.read().await.get(&key) {
-            return Ok(client.clone());
+            return Ok(Arc::clone(client));
         }
         let url = lease
             .entry()
             .to_url()
             .ok_or_else(|| Error::Transport(format!("bad proxy url for {key}")))?;
-        let client = build_client(Some(url), self.connect_timeout)?;
+        let client = Arc::new(build_client(Some(url), self.connect_timeout)?);
         let mut clients = self.clients.write().await;
         if clients.len() >= MAX_CLIENTS {
             clients.clear();
         }
-        clients.insert(key, client.clone());
+        clients.insert(key, Arc::clone(&client));
         Ok(client)
     }
 }
@@ -112,8 +113,8 @@ mod tests {
         let egress = Egress::new(Duration::from_secs(2), Duration::from_secs(5)).expect("egress");
         let a = egress.client_for(None).await.expect("client");
         let b = egress.client_for(None).await.expect("client");
-        // Same handle, no rebuild.
-        assert_eq!(&a as *const Client, &b as *const Client);
+        // Same pooled handle, no rebuild.
+        assert!(Arc::ptr_eq(&a, &b));
     }
 
     #[tokio::test]
