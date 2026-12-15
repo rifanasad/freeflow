@@ -12,7 +12,6 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rand::Rng;
 use serde::Serialize;
 use tokio::sync::RwLock;
 use url::Url;
@@ -299,6 +298,11 @@ impl ProxyPool {
     /// Retained proxy count.
     pub async fn len(&self) -> usize {
         self.entries.read().await.len()
+    }
+
+    /// Whether the pool holds no proxy at all.
+    pub async fn is_empty(&self) -> bool {
+        self.len().await == 0
     }
 
     /// Number of proxies that could take a request right now.

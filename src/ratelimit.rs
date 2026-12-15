@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 /// Entries kept before stale buckets are dropped.
 const PRUNE_AT: usize = 16_384;
 
+#[derive(Debug)]
 struct Bucket {
     tokens: f64,
     last: Instant,

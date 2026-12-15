@@ -84,6 +84,7 @@ impl Candidate {
 impl Hash for Candidate {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.provider.hash(state);
+        self.prefix.hash(state);
         self.model.hash(state);
     }
 }

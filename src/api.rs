@@ -1,6 +1,5 @@
 //! Axum router: OpenAI wire format plus an authenticated admin surface.
 
-use std::str::FromStr;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -24,7 +23,7 @@ pub async fn router(app: Arc<App>) -> Router {
         .route("/readyz", get(readyz))
         .route("/metrics", get(metrics))
         .route("/v1/models", get(list_models))
-        .route("/v1/models/:id", get(get_model))
+        .route("/v1/models/*id", get(get_model))
         .route("/v1/chat/completions", post(chat))
         .route("/admin/stats", get(stats))
         .route("/admin/reload", post(reload))

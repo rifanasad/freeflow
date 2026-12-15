@@ -405,13 +405,13 @@ async fn fetch(
     let mut response = if streaming {
         // The total budget only covers headers and the first chunk; a long
         // server-sent-event stream must not inherit a 90 second ceiling.
-        timeout(attempt_timeout, builder.send())
-            .await
-            .map_err(|_| Error::Timeout(attempt_timeout))?
+        match timeout(attempt_timeout, builder.send()).await {
+            Ok(result) => result.map_err(Error::from)?,
+            Err(_) => return Err(Error::Timeout(attempt_timeout)),
+        }
     } else {
-        builder.timeout(attempt_timeout).send().await
-    }
-    .map_err(Error::from)?;
+        builder.timeout(attempt_timeout).send().await.map_err(Error::from)?
+    };
 
     let status = response.status();
     let content_type = content_type_of(&response);

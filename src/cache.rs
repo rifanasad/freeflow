@@ -131,7 +131,7 @@ impl Cache {
     /// Reserve `key`. The boolean is true when this caller is the leader.
     pub async fn begin(&self, key: u64) -> (Flight, bool) {
         let existing = {
-            let mut inflight = self.lock_inflight();
+            let inflight = self.lock_inflight();
             inflight.get(&key).cloned()
         };
         if let Some(slot) = existing {

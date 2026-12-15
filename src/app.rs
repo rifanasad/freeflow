@@ -121,7 +121,7 @@ impl App {
 
     /// Current configuration snapshot.
     pub async fn config(&self) -> Arc<Config> {
-        Arc::clone(&self.config.read().await)
+        Arc::clone(&*self.config.read().await)
     }
 
     /// Path the configuration was loaded from.
@@ -172,7 +172,7 @@ impl App {
         let attempt = Duration::from_secs(config.egress.attempt_timeout_secs.max(1));
         {
             let mut egress = self.egress.write().await;
-            egress.reconfigure(connect, attempt)?;
+            egress.reconfigure(connect, attempt).await?;
         }
         self.pool
             .set_limits(PoolLimits::from(&config.egress))
@@ -216,7 +216,7 @@ impl App {
 
     async fn refresh_catalog(&self) -> usize {
         let config = self.config().await;
-        let client = self.egress.read().await.direct().clone();
+        let client = self.egress.read().await.direct();
         let models = self.catalog.refresh(&config, &client).await;
         self.metrics.catalog_refreshed();
         self.last_catalog_refresh.store(unix_now(), Ordering::Relaxed);
@@ -225,7 +225,7 @@ impl App {
 
     async fn refresh_proxies(&self) -> (usize, usize, usize) {
         let config = self.config().await;
-        let client = self.egress.read().await.direct().clone();
+        let client = self.egress.read().await.direct();
         let sources: Vec<String> = config
             .egress
             .sources
