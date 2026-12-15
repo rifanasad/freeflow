@@ -100,7 +100,7 @@ async fn live_models_lists_real_free_models() {
         provider_models >= 1,
         "no live provider models after refresh: {data:?}"
     );
-    assert!(app.catalog.len() >= 1);
+    assert!(!app.catalog.is_empty());
 
     let one = client()
         .get(format!("{base}/v1/models/auto"))
