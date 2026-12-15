@@ -43,7 +43,7 @@ pub(crate) fn inject_tools(object: &mut Map<String, Value>) -> BTreeMap<String, 
     let mut merged: Vec<Value> =
         Vec::with_capacity(caller_tools.len() + gate_tools().len());
 
-    for tool in caller_tools {
+    for tool in &caller_tools {
         let Some(entry) = tool.as_object() else {
             continue;
         };
