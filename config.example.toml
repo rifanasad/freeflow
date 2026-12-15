@@ -62,13 +62,13 @@ min_available = 1
 # verification, and every proxy is then leased without a probe.
 probe_url = "https://opencode.ai/zen/v1/models"
 # Maximum number of proxies probed at the same time.
-probe_concurrency = 32
+probe_concurrency = 64
 # Budget for one proxy probe, connect plus response, seconds.
-probe_timeout_secs = 5
+probe_timeout_secs = 4
 # Proxies probed per verification cycle.
-probe_batch = 120
+probe_batch = 500
 # Seconds between verification cycles. 0 disables the periodic cycle.
-probe_interval_secs = 120
+probe_interval_secs = 60
 # Only lease proxies that passed a probe.
 require_verified = true
 
@@ -106,8 +106,6 @@ identity = false
 enabled = true
 headers = {}
 models = [
-  "nemotron-3.5-lightning:free",
-  "nemotron-3.5-super-vl:free",
-  "glm-5.3:free",
-  "free",
+  "kilo-auto/free",
+  "kilo-auto/efficient",
 ]

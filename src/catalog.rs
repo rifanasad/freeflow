@@ -15,6 +15,11 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::model::{unix_now, Candidate, ModelInfo, AUTO_MODEL};
 
+/// Attempts per model listing before the bootstrap table is kept.
+const LISTING_ATTEMPTS: usize = 3;
+/// Base delay between listing attempts, milliseconds.
+const LISTING_BACKOFF_MS: u64 = 250;
+
 /// Live model table.
 #[derive(Debug)]
 pub struct Catalog {
@@ -232,9 +237,36 @@ fn bootstrap_models(config: &Config) -> Vec<ModelInfo> {
 }
 
 async fn fetch_models(client: &reqwest::Client, url: &str) -> Result<Vec<String>> {
+    // A mobile network drops routes for seconds at a time; one failed listing
+    // would leave the gateway with a nine-model bootstrap catalog instead of
+    // the real table.
+    let mut last_error: Option<Error> = None;
+    for attempt in 0..LISTING_ATTEMPTS {
+        match fetch_models_once(client, url).await {
+            Ok(models) if !models.is_empty() => return Ok(models),
+            Ok(_) => {
+                last_error = Some(Error::Upstream {
+                    status: 502,
+                    message: format!("model listing {url} returned no models"),
+                });
+            }
+            Err(err) => last_error = Some(err),
+        }
+        if attempt + 1 < LISTING_ATTEMPTS {
+            let delay = Duration::from_millis(LISTING_BACKOFF_MS * (1 << attempt));
+            tokio::time::sleep(delay).await;
+        }
+    }
+    Err(last_error.unwrap_or_else(|| Error::Upstream {
+        status: 502,
+        message: format!("model listing {url} failed"),
+    }))
+}
+
+async fn fetch_models_once(client: &reqwest::Client, url: &str) -> Result<Vec<String>> {
     let response = client
         .get(url)
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(20))
         .header(reqwest::header::ACCEPT, "application/json")
         .header(reqwest::header::USER_AGENT, crate::identity::USER_AGENT)
         .send()

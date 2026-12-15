@@ -59,6 +59,13 @@ pub async fn verify_cycle(app: &App) -> ProbeReport {
 
     let candidates = app.pool.candidates_for_verification(batch).await;
     let probed = candidates.len();
+    // A phone loses its route for seconds at a time. When the direct client
+    // cannot reach the probe URL either, the network is down, not the proxies:
+    // parking them now would throw away a working pool over a blip.
+    if !direct_reachable(app, &probe_url, budget).await {
+        tracing::warn!("proxy verification skipped: the local network is down");
+        return ProbeReport::default();
+    }
     let outcomes = stream::iter(candidates)
         .map(move |spec| {
             let url = probe_url.clone();
@@ -88,6 +95,15 @@ pub async fn verify_cycle(app: &App) -> ProbeReport {
         probed,
         verified,
         failed,
+    }
+}
+
+/// Whether the local network can reach the probe URL at all.
+async fn direct_reachable(app: &App, url: &str, budget: Duration) -> bool {
+    let client = app.egress.read().await.direct();
+    match client.get(url).timeout(budget).send().await {
+        Ok(response) => status_is_alive(response.status().as_u16()),
+        Err(_) => false,
     }
 }
 

@@ -54,10 +54,10 @@ Configuration: `config.example.toml` documents every field; environment override
 - One reqwest client per proxy, cached and bounded; direct client for control traffic.
 - Attempt ladder: `max_candidates` models × `attempts_per_model` attempts, each on a different scored proxy (latency, inflight, failure penalty), with exponential backoff capped by `max_backoff_ms` and an overall budget of `request_timeout_secs`.
 - Proxy lists from multiple free sources, deduplicated, public-IP-only (loopback/RFC1918 rejected), swept continuously.
-- **Verified pool**: list membership is not liveness. A background cycle probes a bounded batch of entries (`probe_batch`, `probe_concurrency` at once, `probe_timeout_secs` each) against `probe_url`; `200`, `401`, `403` and `429` count as a working tunnel, everything else parks the entry for `cooldown_secs`. With `require_verified = true` only proven endpoints are leased, so a dead list can no longer turn every request into a `502`.
+- **Verified pool**: list membership is not liveness. A background sweep probes the whole pool in bounded batches (`probe_batch`, `probe_concurrency` at once, `probe_timeout_secs` each) against `probe_url`; `200`, `401`, `403` and `429` count as a working tunnel, everything else parks the entry for `cooldown_secs`. The sweep skips a cycle when direct egress is down too, so a dropped mobile route never throws the pool away. With `require_verified = true` only proven endpoints are leased, so a dead list can no longer turn every request into a `502`.
 - **Direct fallback**: when no endpoint has passed a probe, requests go out directly instead of stalling behind dead proxies.
 - **Dropped routes**: a connect failure says nothing about the model, so the same candidate is retried with backoff for `transport_retry_secs`; the error body carries the full transport chain (`no route to host`, certificate problem, proxy handshake) instead of a bare "error sending request".
-- Model catalog refreshed in the background from each provider's `/models`, with the configured bootstrap models as fallback so routing works even when a listing is down.
+- Model catalog refreshed in the background from each provider's `/models`, with the configured bootstrap models as fallback so routing works even when a listing is down. The listing fetch is retried, because one dropped route would otherwise leave the gateway with a nine-model bootstrap table instead of the real one.
 
 ## CI
 

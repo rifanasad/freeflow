@@ -169,10 +169,10 @@ impl Default for EgressConfig {
             attempt_timeout_secs: 90,
             min_available: 1,
             probe_url: "https://opencode.ai/zen/v1/models".to_string(),
-            probe_concurrency: 32,
-            probe_timeout_secs: 5,
-            probe_batch: 120,
-            probe_interval_secs: 120,
+            probe_concurrency: 64,
+            probe_timeout_secs: 4,
+            probe_batch: 500,
+            probe_interval_secs: 60,
             require_verified: true,
         }
     }
@@ -276,10 +276,8 @@ impl ProviderConfig {
             enabled: true,
             headers: BTreeMap::new(),
             models: vec![
-                "nemotron-3.5-lightning:free".to_string(),
-                "nemotron-3.5-super-vl:free".to_string(),
-                "glm-5.3:free".to_string(),
-                "free".to_string(),
+                "kilo-auto/free".to_string(),
+                "kilo-auto/efficient".to_string(),
             ],
         }
     }

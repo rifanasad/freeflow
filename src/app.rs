@@ -33,6 +33,8 @@ use crate::ratelimit::RateLimiter;
 const MAX_LIST_BYTES: usize = 16 * 1024 * 1024;
 /// Sources consulted per refresh; extra entries are ignored.
 const MAX_SOURCES: usize = 12;
+/// Probe batches per sweep before the cycle waits for the next tick.
+const MAX_PROBE_BATCHES: usize = 12;
 
 /// Everything a request handler touches.
 #[derive(Debug)]
@@ -345,7 +347,7 @@ impl App {
                 sources_failed = report.sources_failed,
                 "initial refresh"
             );
-            let probe = crate::probe::verify_cycle(&app).await;
+            let probe = probe_sweep(&app).await;
             tracing::info!(
                 probed = probe.probed,
                 verified = probe.verified,
@@ -362,6 +364,26 @@ impl App {
             }
         });
     }
+}
+
+/// Probe the pool until every entry has been checked once.
+///
+/// One batch is not a sweep: the pool holds thousands of entries and the
+/// alive ones are a fraction of a percent, so the cycle keeps going until
+/// there is nothing left to probe.
+async fn probe_sweep(app: &Arc<App>) -> crate::probe::ProbeReport {
+    let mut total = crate::probe::ProbeReport::default();
+    for _ in 0..MAX_PROBE_BATCHES {
+        let report = crate::probe::verify_cycle(app).await;
+        let probed = report.probed;
+        total.probed += report.probed;
+        total.verified += report.verified;
+        total.failed += report.failed;
+        if probed == 0 {
+            break;
+        }
+    }
+    total
 }
 
 /// Refresh the proxy lists and the catalog on a fixed interval.
@@ -394,7 +416,7 @@ async fn probe_loop(weak: Weak<App>, interval: u64) {
         let Some(app) = weak.upgrade() else {
             break;
         };
-        let report = crate::probe::verify_cycle(&app).await;
+        let report = probe_sweep(&app).await;
         tracing::debug!(
             probed = report.probed,
             verified = report.verified,

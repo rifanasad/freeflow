@@ -634,19 +634,31 @@ fn collect_json(value: &serde_json::Value, source: &str, out: &mut Vec<ProxySpec
                     }
                 }
             }
-            let host = map.get("host").and_then(serde_json::Value::as_str);
+            let host = map
+                .get("host")
+                .or_else(|| map.get("ip"))
+                .or_else(|| map.get("ip_address"))
+                .and_then(serde_json::Value::as_str);
             let port = map.get("port").and_then(json_port);
             if let (Some(host), Some(port)) = (host, port) {
-                let scheme = map
+                let raw_scheme = map
                     .get("scheme")
                     .or_else(|| map.get("protocol"))
                     .or_else(|| map.get("type"))
                     .and_then(serde_json::Value::as_str)
-                    .and_then(ProxyScheme::parse)
-                    .unwrap_or(ProxyScheme::Http);
-                let token = format!("{}://{host}:{port}", scheme.as_str());
-                if let Some(spec) = parse_proxy_token(&token, source) {
-                    out.push(spec);
+                    .unwrap_or("http");
+                // SOCKS4 is a different handshake that the HTTP client cannot
+                // speak; keeping it only wastes a probe slot.
+                let unsupported = matches!(
+                    raw_scheme.trim().to_ascii_lowercase().as_str(),
+                    "socks4" | "socks4a"
+                );
+                if !unsupported {
+                    let scheme = ProxyScheme::parse(raw_scheme).unwrap_or(ProxyScheme::Http);
+                    let token = format!("{}://{host}:{port}", scheme.as_str());
+                    if let Some(spec) = parse_proxy_token(&token, source) {
+                        out.push(spec);
+                    }
                 }
             }
             for key in ["proxies", "data", "results", "list", "items", "nodes"] {
@@ -866,6 +878,19 @@ mod tests {
         let body = r#"{"data":[{"proxy":"1.2.3.4:8080"},{"host":"5.6.7.8","port":3128}]}"#;
         let specs = parse_proxy_document(body, "json");
         assert_eq!(specs.len(), 2, "{specs:?}");
+    }
+
+    #[test]
+    fn parses_ip_field_and_drops_socks4() {
+        let body = r#"{"items":[
+            {"ip":"1.2.3.4","port":8080,"protocol":"http"},
+            {"ip":"5.6.7.8","port":1080,"protocol":"socks5"},
+            {"ip":"9.10.11.12","port":1080,"protocol":"socks4"}
+        ]}"#;
+        let specs = parse_proxy_document(body, "json");
+        assert_eq!(specs.len(), 2, "{specs:?}");
+        assert_eq!(specs[0].scheme, ProxyScheme::Http);
+        assert_eq!(specs[1].scheme, ProxyScheme::Socks5);
     }
 
     #[test]
