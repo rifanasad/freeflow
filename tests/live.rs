@@ -125,7 +125,7 @@ async fn live_chat_completion_returns_a_real_answer() {
         .json(&json!({
             "model": "auto",
             "messages": [{"role": "user", "content": "Reply with exactly: ok"}],
-            "max_tokens": 8,
+            "max_tokens": 256,
             "temperature": 0.0
         }))
         .send()
@@ -141,11 +141,58 @@ async fn live_chat_completion_returns_a_real_answer() {
     let text = response.text().await.expect("text");
     assert_eq!(status, StatusCode::OK, "model={label} body: {text}");
     let body: Value = serde_json::from_str(&text).expect("json body");
-    let content = body["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or("");
-    assert!(!content.is_empty(), "empty completion: {body}");
-    eprintln!("live completion via {label}: {content:?}");
+    let message = &body["choices"][0]["message"];
+    // Free reasoning models can burn the whole budget on reasoning tokens and
+    // leave the visible answer empty; either field proves the upstream ran.
+    let content = message["content"].as_str().unwrap_or("");
+    let reasoning = message["reasoning"].as_str().unwrap_or("");
+    assert!(
+        !content.trim().is_empty() || !reasoning.trim().is_empty(),
+        "empty completion: {body}"
+    );
+    eprintln!("live completion via {label}: content={content:?} reasoning={reasoning:?}");
+    let snapshot = app.metrics.snapshot();
+    assert!(snapshot.upstream_ok >= 1, "{snapshot:?}");
+}
+
+#[tokio::test]
+#[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
+async fn live_unknown_model_falls_back_to_a_real_upstream() {
+    let (base, app) = start_gateway().await;
+    let response = client()
+        .post(format!("{base}/v1/chat/completions"))
+        .json(&json!({
+            "model": "freeflow-model-that-does-not-exist",
+            "messages": [{"role": "user", "content": "Say hi in one word."}],
+            "max_tokens": 256,
+            "temperature": 0.0
+        }))
+        .send()
+        .await
+        .expect("send");
+    let status = response.status();
+    let label = response
+        .headers()
+        .get("x-freeflow-model")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let text = response.text().await.expect("text");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "fallback to a live upstream failed: {text}"
+    );
+    assert!(!label.is_empty(), "no model label on the fallback answer: {text}");
+    let body: Value = serde_json::from_str(&text).expect("json body");
+    let message = &body["choices"][0]["message"];
+    let content = message["content"].as_str().unwrap_or("");
+    let reasoning = message["reasoning"].as_str().unwrap_or("");
+    assert!(
+        !content.trim().is_empty() || !reasoning.trim().is_empty(),
+        "empty fallback completion: {body}"
+    );
+    eprintln!("live fallback answered by {label}");
     let snapshot = app.metrics.snapshot();
     assert!(snapshot.upstream_ok >= 1, "{snapshot:?}");
 }
@@ -214,6 +261,7 @@ async fn live_admin_surface_and_metrics() {
 
     let proxies = client()
         .get(format!("{base}/admin/proxies"))
+        .header(header::AUTHORIZATION, "Bearer live-token")
         .send()
         .await
         .expect("send");

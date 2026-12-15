@@ -163,7 +163,7 @@ jobs:
         with:
           shared-key: e2e
 
-      - name: Run live integration tests (real network, real 429 fallback)
+      - name: Run live integration tests (real network, real upstream fallback)
         env:
           FREEFLOW_LIVE_TESTS: "1"
         run: cargo test --test live -- --ignored --nocapture --test-threads=1

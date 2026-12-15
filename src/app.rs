@@ -5,16 +5,18 @@
 //! cache and metrics. It is cloned by `Arc` into the axum handlers, so every
 //! field is either lock-protected or atomic.
 
+use std::fmt;
+use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use futures_util::future::join_all;
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use serde::Serialize;
-use tokio::sync::RwLock;
+use tokio::sync::{oneshot, Mutex, RwLock};
 
 use crate::cache::Cache;
 use crate::catalog::Catalog;
@@ -54,7 +56,27 @@ pub struct App {
     started_at: u64,
     last_pool_refresh: AtomicU64,
     last_catalog_refresh: AtomicU64,
-    refreshing: AtomicBool,
+    refresh_state: Mutex<RefreshState>,
+}
+
+/// Coalescing state for the refresh cycle.
+///
+/// Only one refresh runs at a time. Callers that arrive while a cycle is in
+/// flight wait for it and receive the same report, so an admin refresh never
+/// answers with a zeroed placeholder.
+#[derive(Default)]
+struct RefreshState {
+    running: bool,
+    waiters: Vec<oneshot::Sender<RefreshReport>>,
+}
+
+impl fmt::Debug for RefreshState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RefreshState")
+            .field("running", &self.running)
+            .field("waiters", &self.waiters.len())
+            .finish()
+    }
 }
 
 /// Outcome of a configuration reload.
@@ -115,7 +137,7 @@ impl App {
             started_at: unix_now(),
             last_pool_refresh: AtomicU64::new(0),
             last_catalog_refresh: AtomicU64::new(0),
-            refreshing: AtomicBool::new(false),
+            refresh_state: Mutex::new(RefreshState::default()),
         }))
     }
 
@@ -198,20 +220,52 @@ impl App {
 
     /// Refresh proxy lists and the model catalog concurrently.
     ///
-    /// Concurrent callers collapse: the second one returns a zeroed report
-    /// instead of doubling the upstream load.
+    /// Concurrent callers collapse into the cycle that is already running:
+    /// they wait for it and receive the same report instead of a zeroed one.
     pub async fn refresh_all(&self) -> RefreshReport {
-        if self.refreshing.swap(true, Ordering::AcqRel) {
-            return RefreshReport::default();
+        let waiter = {
+            let mut state = self.refresh_state.lock().await;
+            if state.running {
+                let (sender, receiver) = oneshot::channel();
+                state.waiters.push(sender);
+                Some(receiver)
+            } else {
+                state.running = true;
+                None
+            }
+        };
+
+        if let Some(receiver) = waiter {
+            return receiver.await.unwrap_or_default();
         }
-        let (proxies, models) = tokio::join!(self.refresh_proxies(), self.refresh_catalog());
-        self.refreshing.store(false, Ordering::Release);
-        RefreshReport {
+
+        let (proxies, models) = match AssertUnwindSafe(async {
+            tokio::join!(self.refresh_proxies(), self.refresh_catalog())
+        })
+        .catch_unwind()
+        .await
+        {
+            Ok(result) => result,
+            Err(payload) => {
+                // A panicking cycle must still release the waiters, otherwise
+                // every later refresh would hang forever.
+                tracing::error!(panic = ?payload, "refresh cycle panicked");
+                ((0, 0, 0), 0)
+            }
+        };
+        let report = RefreshReport {
             proxies: proxies.0,
             sources_ok: proxies.1,
             sources_failed: proxies.2,
             models,
+        };
+
+        let mut state = self.refresh_state.lock().await;
+        state.running = false;
+        for waiter in state.waiters.drain(..) {
+            let _ = waiter.send(report);
         }
+        report
     }
 
     async fn refresh_catalog(&self) -> usize {
