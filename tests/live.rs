@@ -104,6 +104,36 @@ fn client() -> reqwest::Client {
         .expect("client")
 }
 
+/// POST to the gateway, retrying non-success answers for a while.
+///
+/// Free upstreams answer a single attempt with rate-limit windows or
+/// route-dependent `400`s that outlast one try, so the pause-and-retry gives
+/// the free tier time to recover instead of failing the test immediately.
+async fn post_tolerant(base: &str, path: &str, body: &Value, attempts: u32) -> reqwest::Response {
+    let mut delay = Duration::from_secs(15);
+    let mut last = client()
+        .post(format!("{base}{path}"))
+        .json(body)
+        .send()
+        .await
+        .expect("send");
+    for attempt in 1..attempts {
+        if last.status().is_success() {
+            return last;
+        }
+        eprintln!("tolerant POST {path} attempt {attempt} answered {}", last.status());
+        tokio::time::sleep(delay).await;
+        delay *= 2;
+        last = client()
+            .post(format!("{base}{path}"))
+            .json(body)
+            .send()
+            .await
+            .expect("send");
+    }
+    last
+}
+
 /// Whether a live answer carries any model output.
 ///
 /// Free reasoning models answer with `content`, with `reasoning`, or with
@@ -212,17 +242,18 @@ async fn live_chat_completion_returns_a_real_answer() {
 #[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
 async fn live_opencode_zen_answers_an_opencode_model() {
     let (base, app) = start_gateway_opencode_only().await;
-    let response = client()
-        .post(format!("{base}/v1/chat/completions"))
-        .json(&json!({
+    let response = post_tolerant(
+        &base,
+        "/v1/chat/completions",
+        &json!({
             "model": "oc/deepseek-v4.1-flash-free",
             "messages": [{"role": "user", "content": "Reply with exactly: ok"}],
             "max_tokens": 256,
             "temperature": 0.0
-        }))
-        .send()
-        .await
-        .expect("send");
+        }),
+        3,
+    )
+    .await;
     let status = response.status();
     let label = response
         .headers()
@@ -458,16 +489,17 @@ async fn live_completion_survives_a_dead_proxy_pool() {
 #[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
 async fn live_anthropic_messages_returns_a_real_answer() {
     let (base, _app) = start_gateway().await;
-    let response = client()
-        .post(format!("{base}/v1/messages"))
-        .json(&json!({
+    let response = post_tolerant(
+        &base,
+        "/v1/messages",
+        &json!({
             "model": "auto",
             "max_tokens": 256,
             "messages": [{"role": "user", "content": "Reply with exactly: ok"}],
-        }))
-        .send()
-        .await
-        .expect("send");
+        }),
+        3,
+    )
+    .await;
     let status = response.status();
     let text = response.text().await.expect("text");
     assert_eq!(status, StatusCode::OK, "anthropic body: {text}");
@@ -493,17 +525,18 @@ async fn live_anthropic_messages_returns_a_real_answer() {
 #[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
 async fn live_anthropic_messages_streams_anthropic_events() {
     let (base, _app) = start_gateway().await;
-    let response = client()
-        .post(format!("{base}/v1/messages"))
-        .json(&json!({
+    let response = post_tolerant(
+        &base,
+        "/v1/messages",
+        &json!({
             "model": "auto",
             "max_tokens": 128,
             "stream": true,
             "messages": [{"role": "user", "content": "Say hi in one word."}],
-        }))
-        .send()
-        .await
-        .expect("send");
+        }),
+        3,
+    )
+    .await;
     let status = response.status();
     let text = response.text().await.expect("text");
     assert_eq!(status, StatusCode::OK, "anthropic stream: {text}");

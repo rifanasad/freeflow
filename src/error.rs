@@ -97,12 +97,14 @@ impl Error {
 
     /// Whether trying a different model (not just a different egress) may help.
     ///
-    /// `413` is included: the anonymous Pollinations ceiling is per payload, so
-    /// a different provider with a larger budget can still answer.
+    /// `400` covers an invalid model id — Pollinations answers a dead alias
+    /// with `400 Invalid model or alias`, and another candidate may serve it.
+    /// `413` is the anonymous Pollinations per-payload ceiling, where a
+    /// provider with a larger budget can still answer.
     pub fn model_switchable(&self) -> bool {
         match self {
             Self::Upstream { status, .. } => {
-                matches!(*status, 401 | 403 | 404 | 413 | 429 | 500..=599)
+                matches!(*status, 400 | 401 | 403 | 404 | 413 | 429 | 500..=599)
             }
             Self::UnknownModel(_) => true,
             _ => false,
