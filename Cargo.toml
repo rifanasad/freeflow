@@ -2,7 +2,7 @@
 name = "freeflow"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.85"
 license = "MIT"
 description = "OpenAI-compatible gateway that spreads free-model traffic across a rotating pool of free egress proxies"
 repository = "https://github.com/rifanasad/freeflow"
@@ -15,8 +15,12 @@ base64 = "0.22"
 bytes = "1"
 futures-util = "0.3"
 rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = [
-    "rustls-tls",
+# BoringSSL, not rustls: the OpenCode free-tier gate fingerprints the TLS
+# ClientHello and answers anything that is not a Bun/BoringSSL shape with a
+# 429 FreeUsageLimitError. reqwest-boring keeps the reqwest API and swaps the
+# TLS layer, so the wire shape matches the official CLI.
+reqwest = { package = "reqwest-boring", version = "0.13.5", default-features = false, features = [
+    "boring",
     "gzip",
     "brotli",
     "deflate",

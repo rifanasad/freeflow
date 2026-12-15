@@ -17,6 +17,7 @@ const DEFAULT_CONFIG: &str = "freeflow.toml";
 #[tokio::main]
 async fn main() -> ExitCode {
     init_tracing();
+    ensure_ca_bundle();
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(args).await {
         Ok(()) => ExitCode::SUCCESS,
@@ -34,6 +35,25 @@ fn init_tracing() {
         .with_env_filter(filter)
         .with_target(false)
         .init();
+}
+
+/// Point the TLS layer at the Termux CA bundle.
+///
+/// BoringSSL loads the system CA file from the standard location, which Termux
+/// does not provide; its roots live in `$PREFIX/etc/tls/cert.pem`. Setting
+/// `SSL_CERT_FILE` makes the connector pick them up. A no-op when the variable
+/// is already set or the bundle is absent, so desktop and CI are untouched.
+fn ensure_ca_bundle() {
+    if std::env::var_os("SSL_CERT_FILE").is_some() {
+        return;
+    }
+    let Ok(prefix) = std::env::var("PREFIX") else {
+        return;
+    };
+    let path = PathBuf::from(prefix).join("etc/tls/cert.pem");
+    if path.is_file() {
+        std::env::set_var("SSL_CERT_FILE", &path);
+    }
 }
 
 async fn run(args: Vec<String>) -> Result<()> {
