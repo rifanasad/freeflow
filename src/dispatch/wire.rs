@@ -13,7 +13,7 @@ use super::body;
 use crate::app::{read_limited, App};
 use crate::config::{Config, ProviderConfig};
 use crate::error::{Error, Result};
-use crate::identity::Identity;
+use crate::identity;
 use crate::model::{Candidate, ChatRequest};
 use crate::proxy::Lease;
 
@@ -78,11 +78,13 @@ pub(crate) async fn send(
         (base_body, BTreeMap::new())
     };
 
-    let mut identity_headers = HeaderMap::new();
-    if provider.identity {
-        app.identity
-            .apply(&mut identity_headers, &Identity::session());
-    }
+    // The identity lane rotates project and session per attempt and carries
+    // the CLI's trace headers; other lanes send no identity headers.
+    let identity_headers = if provider.identity {
+        identity::attempt_headers()
+    } else {
+        HeaderMap::new()
+    };
 
     let accept = if request.stream || opencode_lane {
         "text/event-stream"

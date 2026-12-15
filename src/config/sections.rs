@@ -39,6 +39,10 @@ pub struct RoutingConfig {
     /// Fall through to other free models when the requested one is exhausted.
     pub allow_fallback: bool,
     /// Upper bound on candidate models tried for one client request.
+    ///
+    /// Large enough that the whole default catalog stays reachable: when the
+    /// primary free tier is exhausted the ladder must still fall through to
+    /// the other providers instead of stopping at the cap.
     pub max_candidates: usize,
     /// Attempts per candidate model, each on a different egress when possible.
     pub attempts_per_model: u32,
@@ -63,7 +67,7 @@ impl Default for RoutingConfig {
         Self {
             auto_chain: Vec::new(),
             allow_fallback: true,
-            max_candidates: 8,
+            max_candidates: 16,
             attempts_per_model: 3,
             attempts_per_egress: 1,
             backoff_ms: 120,

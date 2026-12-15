@@ -5,6 +5,8 @@
 //! identity and a session id that is rotated on demand. Values are generated
 //! locally; nothing here talks to the network.
 
+use std::sync::OnceLock;
+
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use rand::RngCore;
 
@@ -87,6 +89,34 @@ fn random_base62(len: usize) -> String {
         .collect()
 }
 
+/// The process-stable trace root the CLI's telemetry carries.
+fn trace_root() -> &'static str {
+    static ROOT: OnceLock<String> = OnceLock::new();
+    ROOT.get_or_init(|| random_hex(16))
+}
+
+/// Headers for one upstream attempt on an identity lane.
+///
+/// The project and the session are rotated together per attempt, the way the
+/// CLI refreshes both after a `429`, so no two attempts correlate. The trace
+/// headers keep the request shape: a process-stable root, a fresh span and
+/// parent per attempt.
+pub fn attempt_headers() -> HeaderMap {
+    let mut headers = HeaderMap::new();
+    let identity = Identity::new();
+    identity.apply(&mut headers, &Identity::session());
+    let root = trace_root();
+    let span = random_hex(8);
+    let parent = random_hex(8);
+    if let Ok(value) = HeaderValue::from_str(&format!("{root}-{span}-1-{parent}")) {
+        headers.insert(HeaderName::from_static("b3"), value);
+    }
+    if let Ok(value) = HeaderValue::from_str(&format!("00-{root}-{span}-01")) {
+        headers.insert(HeaderName::from_static("traceparent"), value);
+    }
+    headers
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,6 +152,38 @@ mod tests {
         assert_eq!(
             headers.get("x-session-affinity").map(|v| v.as_bytes()),
             Some(session.as_bytes())
+        );
+    }
+
+    #[test]
+    fn attempt_headers_rotate_identity_and_carry_the_trace_shape() {
+        let a = attempt_headers();
+        let b = attempt_headers();
+        // The project and session rotate per attempt ...
+        assert_ne!(
+            a.get("x-opencode-project").unwrap(),
+            b.get("x-opencode-project").unwrap()
+        );
+        assert_ne!(
+            a.get("x-opencode-session-id").unwrap(),
+            b.get("x-opencode-session-id").unwrap()
+        );
+        // ... while the trace root stays stable and b3/traceparent agree.
+        let b3: Vec<&str> = a.get("b3").unwrap().to_str().unwrap().split('-').collect();
+        let trace: Vec<&str> = a
+            .get("traceparent")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split('-')
+            .collect();
+        assert_eq!(b3[0], trace[1], "trace root must match");
+        assert_eq!(b3[1], trace[2], "span must match");
+        assert_eq!(trace[0], "00");
+        assert_eq!(trace[3], "01");
+        assert_eq!(
+            a.get("x-opencode-client").and_then(|value| value.to_str().ok()),
+            Some("cli")
         );
     }
 }

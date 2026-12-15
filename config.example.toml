@@ -16,8 +16,9 @@ request_timeout_secs = 180
 auto_chain = []
 # Fall through to other free models when the requested one is exhausted.
 allow_fallback = true
-# Upper bound on candidate models tried for one request.
-max_candidates = 8
+# Upper bound on candidate models tried for one request. Kept above the size
+# of the default catalog so the fall-through reaches every provider.
+max_candidates = 16
 # Attempts per candidate model, each preferring a different egress proxy.
 attempts_per_model = 3
 # Attempts allowed on the same (direct) egress before rotating.
