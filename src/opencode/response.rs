@@ -159,7 +159,6 @@ fn merge_tool_calls(fragments: &[Value]) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn sse(payloads: &[Value]) -> Vec<u8> {
         payloads

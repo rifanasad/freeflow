@@ -30,8 +30,8 @@ pub(crate) struct Buffered {
 
 /// The result of one successful attempt.
 pub(crate) enum Outcome {
-    pub(crate) Buffered(Buffered),
-    pub(crate) Stream {
+    Buffered(Buffered),
+    Stream {
         status: StatusCode,
         content_type: String,
         response: Response,

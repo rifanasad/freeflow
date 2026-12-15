@@ -55,7 +55,7 @@ pub fn gate_tool_count() -> usize {
 
 /// Apply the identity layer to one request body.
 pub fn inject(body: &Value) -> Injection {
-    let mut out = body.clone();
+    let out = body.clone();
     let mut object = match out.as_object().cloned() {
         Some(object) => object,
         None => {

@@ -48,7 +48,7 @@ pub(crate) fn inject_tools(object: &mut Map<String, Value>) -> BTreeMap<String, 
             continue;
         };
         let mut copy = entry.clone();
-        let original = tool_name(&copy);
+        let original = tool_name_in_map(&copy);
         if original.is_empty() {
             merged.push(Value::Object(copy));
             continue;
@@ -125,10 +125,14 @@ fn rename_tool(
 
 /// Name of a tool, either flat or wrapped in a function object.
 fn tool_name(tool: &Value) -> String {
-    let object = match tool.as_object() {
-        Some(object) => object,
-        None => return String::new(),
-    };
+    match tool.as_object() {
+        Some(object) => tool_name_in_map(object),
+        None => String::new(),
+    }
+}
+
+/// Name from an already-extracted tool object.
+fn tool_name_in_map(object: &Map<String, Value>) -> String {
     if let Some(function) = object.get("function").and_then(Value::as_object) {
         if let Some(name) = function.get("name").and_then(Value::as_str) {
             return name.trim().to_string();
