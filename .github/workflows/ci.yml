@@ -176,6 +176,38 @@ jobs:
           FREEFLOW_LIVE_TESTS: "1"
         run: cargo test --locked --test live -- --ignored --nocapture --test-threads=1
 
+  android:
+    name: android arm64 build
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Build arm64-v8a release binary
+        run: |
+          set -euo pipefail
+          curl -fsSL -o ndk.zip https://dl.google.com/android/repository/android-ndk-r26d-linux.zip
+          unzip -q ndk.zip
+          export ANDROID_NDK_HOME="$PWD/android-ndk-r26d"
+          cargo ndk -t arm64-v8a -o dist build --release --locked
+
+      - name: Upload Android binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: freeflow-android-arm64
+          path: dist/arm64-v8a/freeflow
+          if-no-files-found: error
+          retention-days: 14
+
   release:
     name: publish release binary
     needs: check

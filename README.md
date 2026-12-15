@@ -62,6 +62,9 @@ Configuration: `config.example.toml` documents every field; environment override
 - `check` — `cargo clippy --locked --all-targets --all-features -- -D warnings`, `cargo test --locked` (offline unit tests), locked release build, binary artifact. `Cargo.lock` is committed, so every runner resolves the exact same dependency tree.
 - `smoke` — runs the release binary, checks health/readiness/models/metrics/admin auth/validation envelopes via curl.
 - `e2e` — **live, no mocks**: `FREEFLOW_LIVE_TESTS=1 cargo test --locked --test live -- --ignored` starts the gateway in-process and makes real chat completions (plain, streaming and fallback) against the real free upstreams, including a request for a model id that does not exist so the gateway has to fall through to a live candidate.
+- `android` — cross-compiles the locked release build for `arm64-v8a` (NDK r26d, minSdk 21) and publishes the `freeflow-android-arm64` artifact, so the gateway can be built entirely in Actions and then run on an Android/Termux host.
+
+Artifacts: `freeflow-linux-amd64` and `freeflow-android-arm64`.
 
 ## License
 
