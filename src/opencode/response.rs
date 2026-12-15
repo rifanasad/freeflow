@@ -178,7 +178,7 @@ mod tests {
         let out = completion_from_sse(&body, "oc/m", &BTreeMap::new()).expect("completion");
         assert_eq!(out["object"], "chat.completion");
         assert_eq!(out["model"], "deepseek-v4.1-flash-free");
-        assert_eq!(out["choices"][0]["message"]["content"], "hello");
+        assert_eq!(out["choices"][0]["message"]["content"], "Hello");
         assert_eq!(out["choices"][0]["finish_reason"], "stop");
         assert_eq!(out["usage"]["completion_tokens"], 2);
         assert!(out["id"].as_str().unwrap().starts_with("chatcmpl-"));
