@@ -172,7 +172,7 @@ impl App {
         let attempt = Duration::from_secs(config.egress.attempt_timeout_secs.max(1));
         {
             let mut egress = self.egress.write().await;
-            egress.reconfigure(connect, attempt).await?;
+            egress.reconfigure(connect, attempt)?;
         }
         self.pool
             .set_limits(PoolLimits::from(&config.egress))

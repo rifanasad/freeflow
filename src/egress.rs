@@ -50,7 +50,7 @@ impl Egress {
     }
 
     /// Rebuild all clients after a configuration reload.
-    pub async fn reconfigure(
+    pub fn reconfigure(
         &mut self,
         connect_timeout: Duration,
         attempt_timeout: Duration,
@@ -58,7 +58,7 @@ impl Egress {
         self.connect_timeout = connect_timeout;
         self.attempt_timeout = attempt_timeout;
         self.direct = build_client(None, connect_timeout)?;
-        self.clients.get_mut().await.clear();
+        self.clients.get_mut().clear();
         Ok(())
     }
 
@@ -122,7 +122,6 @@ mod tests {
             Egress::new(Duration::from_secs(2), Duration::from_secs(5)).expect("egress");
         egress
             .reconfigure(Duration::from_secs(3), Duration::from_secs(6))
-            .await
             .expect("reconfigure");
         assert!(egress.client_for(None).await.is_ok());
     }

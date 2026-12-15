@@ -9,7 +9,8 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue};
 use rand::RngCore;
 
 const CLIENT: &str = "cli";
-const USER_AGENT: &str = "opencode/latest/2.3.0/cli";
+/// User agent the official CLI sends; the free tiers gate on it.
+pub const USER_AGENT: &str = "opencode/latest/2.3.0/cli";
 
 const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 

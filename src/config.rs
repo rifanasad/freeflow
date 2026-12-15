@@ -243,7 +243,9 @@ impl ProviderConfig {
             base_url: "https://api.kilo.ai/api/gateway".to_string(),
             chat_path: "/chat/completions".to_string(),
             models_url: Some("https://api.kilo.ai/api/gateway/models".to_string()),
-            api_key: Some("public".to_string()),
+            // The Kilo gateway accepts the free tier without an Authorization
+            // header; sending one there only adds a rejection surface.
+            api_key: None,
             identity: false,
             enabled: true,
             headers: BTreeMap::new(),

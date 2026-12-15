@@ -236,6 +236,7 @@ async fn fetch_models(client: &reqwest::Client, url: &str) -> Result<Vec<String>
         .get(url)
         .timeout(Duration::from_secs(10))
         .header(reqwest::header::ACCEPT, "application/json")
+        .header(reqwest::header::USER_AGENT, crate::identity::USER_AGENT)
         .send()
         .await?;
     let status = response.status();
