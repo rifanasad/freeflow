@@ -48,28 +48,33 @@ enum ProbeOutcome {
 /// A broken proxy never fails the cycle: it is parked and the sweep moves on.
 pub async fn verify_cycle(app: &App) -> ProbeReport {
     let config = app.config().await;
-    let probe_url = config.egress.probe_url.trim().to_string();
-    if probe_url.is_empty() {
+    let targets = config.egress.probe_targets();
+    if targets.is_empty() {
         return ProbeReport::default();
     }
     let batch = config.egress.probe_batch.max(1);
     let concurrency = config.egress.probe_concurrency.max(1);
     let budget = Duration::from_secs(config.egress.probe_timeout_secs.max(1));
     let cooldown = config.egress.cooldown_secs;
+    let max_failures = config.egress.probe_max_failures.max(1);
+    let stale_secs = config.egress.probe_stale_secs;
 
-    let candidates = app.pool.candidates_for_verification(batch).await;
+    let candidates = app.pool.candidates_for_verification(batch, stale_secs).await;
     let probed = candidates.len();
+    if probed == 0 {
+        return ProbeReport::default();
+    }
     // A phone loses its route for seconds at a time. When the direct client
-    // cannot reach the probe URL either, the network is down, not the proxies:
-    // parking them now would throw away a working pool over a blip.
-    if !direct_reachable(app, &probe_url, budget).await {
+    // cannot reach any probe target either, the network is down, not the
+    // proxies: parking them now would throw away a working pool over a blip.
+    if !direct_reachable(app, &targets, budget).await {
         tracing::warn!("proxy verification skipped: the local network is down");
         return ProbeReport::default();
     }
     let outcomes = stream::iter(candidates)
         .map(move |spec| {
-            let url = probe_url.clone();
-            async move { probe_one(app, spec, &url, budget).await }
+            let targets = targets.clone();
+            async move { probe_one(app, spec, &targets, budget).await }
         })
         .buffer_unordered(concurrency)
         .collect::<Vec<_>>()
@@ -85,7 +90,9 @@ pub async fn verify_cycle(app: &App) -> ProbeReport {
                 verified += 1;
             }
             ProbeOutcome::Dead { key } => {
-                app.pool.mark_unverified(&key, cooldown).await;
+                app.pool
+                    .mark_probe_failed(&key, cooldown, max_failures)
+                    .await;
                 app.metrics.proxy_probe_fail();
                 failed += 1;
             }
@@ -98,17 +105,29 @@ pub async fn verify_cycle(app: &App) -> ProbeReport {
     }
 }
 
-/// Whether the local network can reach the probe URL at all.
-async fn direct_reachable(app: &App, url: &str, budget: Duration) -> bool {
+/// Whether the local network can reach any probe target at all.
+async fn direct_reachable(app: &App, targets: &[String], budget: Duration) -> bool {
     let client = app.egress.read().await.direct();
-    match client.get(url).timeout(budget).send().await {
-        Ok(response) => status_is_alive(response.status().as_u16()),
-        Err(_) => false,
+    for target in targets {
+        match client.head(target).timeout(budget).send().await {
+            Ok(response) if status_is_alive(response.status().as_u16()) => return true,
+            Ok(_) => continue,
+            Err(_) => continue,
+        }
     }
+    false
 }
 
 /// Probe one proxy endpoint once.
-async fn probe_one(app: &App, spec: ProxySpec, url: &str, budget: Duration) -> ProbeOutcome {
+///
+/// The probe is a `HEAD` request: the tunnel is proven without pulling the
+/// body of a model listing down the phone's mobile data.
+async fn probe_one(
+    app: &App,
+    spec: ProxySpec,
+    targets: &[String],
+    budget: Duration,
+) -> ProbeOutcome {
     let key = spec.key();
     let Some(proxy_url) = spec.to_url() else {
         return ProbeOutcome::Dead { key };
@@ -118,14 +137,25 @@ async fn probe_one(app: &App, spec: ProxySpec, url: &str, budget: Duration) -> P
         Err(_) => return ProbeOutcome::Dead { key },
     };
     let started = Instant::now();
-    match client.get(url).timeout(budget).send().await {
-        Ok(response) if status_is_alive(response.status().as_u16()) => ProbeOutcome::Alive {
-            key,
-            latency_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
-        },
-        Ok(_) => ProbeOutcome::Dead { key },
-        Err(_) => ProbeOutcome::Dead { key },
+    for target in targets {
+        match client.head(target).timeout(budget).send().await {
+            Ok(response) if status_is_alive(response.status().as_u16()) => {
+                return ProbeOutcome::Alive {
+                    key,
+                    latency_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+                }
+            }
+            Ok(_) => continue,
+            Err(_) => continue,
+        }
+        // A target that burned the whole budget means the tunnel is dead,
+        // not that this one origin is unreachable. Trying the next target
+        // would only multiply the sweep time.
+        if started.elapsed() >= budget {
+            break;
+        }
     }
+    ProbeOutcome::Dead { key }
 }
 
 #[cfg(test)]

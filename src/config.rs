@@ -138,6 +138,15 @@ pub struct EgressConfig {
     /// URL used to verify that a proxy really carries traffic. Empty disables
     /// verification, and every proxy is then leased without a probe.
     pub probe_url: String,
+    /// URLs used to verify a proxy. A proxy counts as alive when any of them
+    /// answers, so one unreachable origin cannot empty the pool.
+    pub probe_urls: Vec<String>,
+    /// Consecutive failed probes before an endpoint is parked. One failed
+    /// probe on a flaky line is not proof that the endpoint is dead.
+    pub probe_max_failures: u32,
+    /// Seconds after which a probe result goes stale and the endpoint is
+    /// probed again.
+    pub probe_stale_secs: u64,
     /// Maximum number of proxies probed at the same time.
     pub probe_concurrency: usize,
     /// Budget for one proxy probe, connect plus response.
@@ -168,13 +177,40 @@ impl Default for EgressConfig {
             connect_timeout_secs: 6,
             attempt_timeout_secs: 90,
             min_available: 1,
-            probe_url: "https://opencode.ai/zen/v1/models".to_string(),
-            probe_concurrency: 64,
-            probe_timeout_secs: 4,
-            probe_batch: 500,
-            probe_interval_secs: 60,
+            probe_url: String::new(),
+            probe_urls: vec![
+                "https://api.kilo.ai/api/gateway/models".to_string(),
+                "https://www.google.com/generate_204".to_string(),
+                "https://icanhazip.com".to_string(),
+            ],
+            probe_max_failures: 3,
+            probe_stale_secs: 300,
+            probe_concurrency: 32,
+            probe_timeout_secs: 5,
+            probe_batch: 400,
+            probe_interval_secs: 120,
             require_verified: true,
         }
+    }
+}
+
+impl EgressConfig {
+    /// URLs a probe may use, in order, without duplicates.
+    ///
+    /// The legacy single `probe_url` is kept as the last entry, so a config
+    /// file written for the older layout still works.
+    pub fn probe_targets(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for url in self.probe_urls.iter().chain(std::iter::once(&self.probe_url)) {
+            let trimmed = url.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if !out.iter().any(|existing| existing == trimmed) {
+                out.push(trimmed.to_string());
+            }
+        }
+        out
     }
 }
 
@@ -344,6 +380,31 @@ impl Config {
         if let Ok(value) = std::env::var("FREEFLOW_PROBE_URL") {
             self.egress.probe_url = value.trim().to_string();
         }
+        if let Ok(value) = std::env::var("FREEFLOW_PROBE_URLS") {
+            let urls: Vec<String> = value
+                .split(',')
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .map(str::to_string)
+                .collect();
+            if !urls.is_empty() {
+                self.egress.probe_urls = urls;
+            }
+        }
+        if let Ok(value) = std::env::var("FREEFLOW_PROBE_MAX_FAILURES") {
+            if let Ok(failures) = value.parse::<u32>() {
+                if failures > 0 {
+                    self.egress.probe_max_failures = failures;
+                }
+            }
+        }
+        if let Ok(value) = std::env::var("FREEFLOW_PROBE_STALE_SECS") {
+            if let Ok(secs) = value.parse::<u64>() {
+                if secs > 0 {
+                    self.egress.probe_stale_secs = secs;
+                }
+            }
+        }
         if let Ok(value) = std::env::var("FREEFLOW_REQUIRE_VERIFIED") {
             self.egress.require_verified = parse_bool(&value).unwrap_or(self.egress.require_verified);
         }
@@ -489,6 +550,24 @@ mod tests {
         let mut config = Config::default();
         config.server.bind = "not-an-address".to_string();
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn probe_targets_keep_the_legacy_url_last_and_drop_duplicates() {
+        let mut config = Config::default();
+        config.egress.probe_urls = vec![
+            "https://a.example/head".to_string(),
+            "https://a.example/head".to_string(),
+        ];
+        config.egress.probe_url = "https://legacy.example/head".to_string();
+        let targets = config.egress.probe_targets();
+        assert_eq!(
+            targets,
+            vec![
+                "https://a.example/head".to_string(),
+                "https://legacy.example/head".to_string(),
+            ]
+        );
     }
 
     #[test]

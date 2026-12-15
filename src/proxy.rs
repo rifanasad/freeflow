@@ -150,6 +150,10 @@ pub struct ProxyEntry {
     verified: AtomicBool,
     verified_at: AtomicU64,
     probe_latency_ms: AtomicU64,
+    /// Consecutive failed probes since the last successful one.
+    probe_failures: AtomicU32,
+    /// Unix timestamp of the last probe, successful or not.
+    last_probe_at: AtomicU64,
 }
 
 impl ProxyEntry {
@@ -164,6 +168,8 @@ impl ProxyEntry {
             verified: AtomicBool::new(false),
             verified_at: AtomicU64::new(0),
             probe_latency_ms: AtomicU64::new(0),
+            probe_failures: AtomicU32::new(0),
+            last_probe_at: AtomicU64::new(0),
         }
     }
 
@@ -222,6 +228,16 @@ impl ProxyEntry {
         self.probe_latency_ms.load(Ordering::Relaxed)
     }
 
+    /// Consecutive failed probes since the last successful one.
+    pub fn probe_failures(&self) -> u32 {
+        self.probe_failures.load(Ordering::Relaxed)
+    }
+
+    /// Unix timestamp of the last probe, successful or not.
+    pub fn last_probe_at(&self) -> u64 {
+        self.last_probe_at.load(Ordering::Relaxed)
+    }
+
     fn available(&self, now: u64, limits: PoolLimits) -> bool {
         let cooldown = self.cooldown_until.load(Ordering::Relaxed);
         if cooldown > now {
@@ -241,14 +257,33 @@ impl ProxyEntry {
         self.verified.store(true, Ordering::Relaxed);
         self.verified_at.store(unix_now(), Ordering::Relaxed);
         self.probe_latency_ms.store(latency_ms, Ordering::Relaxed);
+        self.probe_failures.store(0, Ordering::Relaxed);
+        self.last_probe_at.store(unix_now(), Ordering::Relaxed);
         self.failures.store(0, Ordering::Relaxed);
         self.cooldown_until.store(0, Ordering::Relaxed);
     }
 
-    /// Record a failed probe: the endpoint is dead until it passes another one.
+    /// Record a failed probe.
+    ///
+    /// A single failed probe does not kill the endpoint: mobile lines drop
+    /// routes and free proxies answer one request in three. The entry is
+    /// parked and loses its verified flag only after `max_failures`
+    /// consecutive failures.
+    fn note_probe_failure(&self, cooldown_secs: u64, max_failures: u32) {
+        self.last_probe_at.store(unix_now(), Ordering::Relaxed);
+        let failures = self.probe_failures.fetch_add(1, Ordering::Relaxed) + 1;
+        if failures >= max_failures.max(1) {
+            self.mark_unverified(cooldown_secs);
+        }
+    }
+
+    /// Record a failed probe as fatal: the endpoint is dead until it passes
+    /// another one.
     fn mark_unverified(&self, cooldown_secs: u64) {
         self.verified.store(false, Ordering::Relaxed);
         self.verified_at.store(0, Ordering::Relaxed);
+        self.probe_failures.store(0, Ordering::Relaxed);
+        self.last_probe_at.store(unix_now(), Ordering::Relaxed);
         self.failures.store(u32::MAX, Ordering::Relaxed);
         let until = unix_now().saturating_add(cooldown_secs);
         self.cooldown_until.store(until, Ordering::Relaxed);
@@ -399,11 +434,33 @@ impl ProxyPool {
         true
     }
 
+    /// Record a failed probe for one proxy.
+    ///
+    /// The endpoint keeps its verified flag until it failed `max_failures`
+    /// probes in a row, so one dropped route does not empty the pool.
+    ///
+    /// Returns false when the entry is no longer in the pool.
+    pub async fn mark_probe_failed(
+        &self,
+        key: &str,
+        cooldown_secs: u64,
+        max_failures: u32,
+    ) -> bool {
+        let entries = self.entries.read().await;
+        let Some(entry) = entries.iter().find(|entry| entry.key() == key) else {
+            return false;
+        };
+        entry.note_probe_failure(cooldown_secs, max_failures);
+        true
+    }
+
     /// Entries to probe next, rotating through the pool.
     ///
     /// The cursor advances by `limit` on every call, so consecutive sweeps
     /// cover different windows and every endpoint is eventually probed.
-    pub async fn candidates_for_verification(&self, limit: usize) -> Vec<ProxySpec> {
+    /// Entries probed less than `stale_secs` ago are skipped, so one sweep
+    /// never measures the same endpoint twice.
+    pub async fn candidates_for_verification(&self, limit: usize, stale_secs: u64) -> Vec<ProxySpec> {
         if limit == 0 {
             return Vec::new();
         }
@@ -420,6 +477,10 @@ impl ProxyPool {
                 continue;
             }
             if entry.cooldown_until.load(Ordering::Relaxed) > now {
+                continue;
+            }
+            let last_probe = entry.last_probe_at();
+            if last_probe > 0 && now.saturating_sub(last_probe) < stale_secs {
                 continue;
             }
             out.push(entry.spec.clone());
@@ -566,10 +627,15 @@ impl Lease {
 
     /// Record a transport failure: the endpoint never answered.
     ///
-    /// The proxy is parked at once and loses its verified flag, so a dead
-    /// address is never leased again before it passes a fresh probe.
+    /// The strike is counted, and the proxy is parked and loses its verified
+    /// flag only after `max_failures` consecutive transport failures. A
+    /// verified endpoint that answers one request in three stays usable, and
+    /// a dead address is still parked before it can burn the ladder.
     pub fn transport_failure(&self, cooldown_secs: u64) {
-        self.entry.mark_unverified(cooldown_secs);
+        let failures = self.entry.failures.fetch_add(1, Ordering::Relaxed) + 1;
+        if failures >= self.limits.max_failures.max(1) {
+            self.entry.mark_unverified(cooldown_secs);
+        }
     }
 }
 
@@ -968,7 +1034,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transport_failure_parks_the_proxy_and_clears_verification() {
+    async fn transport_failure_parks_the_proxy_after_the_strike_limit() {
         let pool = Arc::new(ProxyPool::new(PoolLimits {
             max_proxies: 4,
             per_proxy_concurrency: 1,
@@ -981,9 +1047,57 @@ mod tests {
         let lease = pool.pick().await.expect("lease");
         lease.transport_failure(30);
         drop(lease);
+        assert_eq!(pool.verified_count().await, 1, "one strike must not empty the pool");
+        assert_eq!(pool.available().await, 1);
+        for _ in 0..2 {
+            let lease = pool.pick().await.expect("lease");
+            lease.transport_failure(30);
+            drop(lease);
+        }
         assert_eq!(pool.verified_count().await, 0);
         assert_eq!(pool.available().await, 0);
         assert!(pool.pick().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_failed_probe_keeps_a_verified_proxy_until_the_strike_limit() {
+        let pool = Arc::new(ProxyPool::new(PoolLimits {
+            max_proxies: 10,
+            per_proxy_concurrency: 1,
+            cooldown_secs: 30,
+            max_failures: 3,
+            require_verified: true,
+        }));
+        pool.ingest("1.2.3.4:8080", "test").await;
+        pool.mark_verified("http://1.2.3.4:8080", 10).await;
+        pool.mark_probe_failed("http://1.2.3.4:8080", 30, 3).await;
+        assert_eq!(pool.verified_count().await, 1, "one failed probe is not a verdict");
+        pool.mark_probe_failed("http://1.2.3.4:8080", 30, 3).await;
+        assert_eq!(pool.verified_count().await, 1);
+        pool.mark_probe_failed("http://1.2.3.4:8080", 30, 3).await;
+        assert_eq!(pool.verified_count().await, 0);
+        assert_eq!(pool.available().await, 0);
+    }
+
+    #[tokio::test]
+    async fn recently_probed_entries_are_not_probed_again() {
+        let pool = Arc::new(ProxyPool::new(PoolLimits {
+            max_proxies: 10,
+            per_proxy_concurrency: 1,
+            cooldown_secs: 30,
+            max_failures: 3,
+            require_verified: false,
+        }));
+        pool.ingest("1.2.3.4:8080\n5.6.7.8:3128", "test").await;
+        pool.mark_probe_failed("http://1.2.3.4:8080", 0, 3).await;
+        let candidates = pool.candidates_for_verification(10, 300).await;
+        assert!(
+            !candidates
+                .iter()
+                .any(|spec| spec.key() == "http://1.2.3.4:8080"),
+            "{candidates:?}"
+        );
+        assert_eq!(candidates.len(), 1, "{candidates:?}");
     }
 
     #[tokio::test]
@@ -996,8 +1110,8 @@ mod tests {
             require_verified: false,
         }));
         pool.ingest("1.2.3.4:8080\n5.6.7.8:3128\n9.10.11.12:8000", "test").await;
-        let first = pool.candidates_for_verification(2).await;
-        let second = pool.candidates_for_verification(2).await;
+        let first = pool.candidates_for_verification(2, 300).await;
+        let second = pool.candidates_for_verification(2, 300).await;
         assert_eq!(first.len(), 2, "{first:?}");
         assert_eq!(second.len(), 2, "{second:?}");
         assert_ne!(first[0].key(), second[0].key());

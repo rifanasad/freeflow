@@ -18,6 +18,9 @@ use crate::model::{ChatRequest, ModelInfo, AUTO_MODEL};
 /// Build the full router. The body limit is read once at startup.
 pub async fn router(app: Arc<App>) -> Router {
     let limit = app.config().await.server.max_body_bytes.max(1024);
+    // The Anthropic router carries its own state, so it is merged after the
+    // OpenAI routes have taken theirs.
+    let anthropic = crate::anthropic::router(Arc::clone(&app));
     Router::new()
         .route("/healthz", get(healthz))
         .route("/readyz", get(readyz))
@@ -30,8 +33,9 @@ pub async fn router(app: Arc<App>) -> Router {
         .route("/admin/refresh", post(refresh))
         .route("/admin/proxies", get(proxies))
         .route("/admin/proxies/refresh", post(refresh))
-        .layer(DefaultBodyLimit::max(limit))
         .with_state(app)
+        .merge(anthropic)
+        .layer(DefaultBodyLimit::max(limit))
 }
 
 async fn healthz() -> Json<Value> {

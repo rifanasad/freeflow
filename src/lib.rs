@@ -8,6 +8,7 @@
 //! Layers, from the outside in:
 //!
 //! * [`api`] — axum router, OpenAI wire format, admin surface.
+//! * [`anthropic`] — Anthropic Messages compatibility (`POST /v1/messages`).
 //! * [`dispatch`] — candidate resolution, attempt ladder, streaming commit.
 //! * [`cache`] — TTL cache plus request coalescing (singleflight).
 //! * [`catalog`] — provider model catalog with static bootstrap fallback.
@@ -17,6 +18,7 @@
 //! * [`ratelimit`] — per-egress token buckets that pre-empt `429`s.
 //! * [`metrics`] — lock-free counters in Prometheus text format.
 
+pub mod anthropic;
 pub mod api;
 pub mod app;
 pub mod cache;

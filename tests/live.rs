@@ -373,3 +373,93 @@ async fn live_completion_survives_a_dead_proxy_pool() {
         app.pool.verified_count().await
     );
 }
+
+/// The Anthropic Messages surface must answer with a real upstream run.
+#[tokio::test]
+#[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
+async fn live_anthropic_messages_returns_a_real_answer() {
+    let (base, _app) = start_gateway().await;
+    let response = client()
+        .post(format!("{base}/v1/messages"))
+        .json(&json!({
+            "model": "auto",
+            "max_tokens": 256,
+            "messages": [{"role": "user", "content": "Reply with exactly: ok"}],
+        }))
+        .send()
+        .await
+        .expect("send");
+    let status = response.status();
+    let text = response.text().await.expect("text");
+    assert_eq!(status, StatusCode::OK, "anthropic body: {text}");
+    let body: Value = serde_json::from_str(&text).expect("json body");
+    assert_eq!(body["type"], json!("message"), "{body}");
+    assert_eq!(body["role"], json!("assistant"), "{body}");
+    assert!(
+        body["id"].as_str().unwrap_or("").starts_with("msg_"),
+        "{body}"
+    );
+    let answer = body["content"]
+        .as_array()
+        .expect("content array")
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect::<String>();
+    assert!(!answer.trim().is_empty(), "empty anthropic answer: {body}");
+    eprintln!("live anthropic answer: {answer:?}");
+}
+
+/// The streaming surface must emit Anthropic events, not OpenAI chunks.
+#[tokio::test]
+#[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
+async fn live_anthropic_messages_streams_anthropic_events() {
+    let (base, _app) = start_gateway().await;
+    let response = client()
+        .post(format!("{base}/v1/messages"))
+        .json(&json!({
+            "model": "auto",
+            "max_tokens": 128,
+            "stream": true,
+            "messages": [{"role": "user", "content": "Say hi in one word."}],
+        }))
+        .send()
+        .await
+        .expect("send");
+    let status = response.status();
+    let text = response.text().await.expect("text");
+    assert_eq!(status, StatusCode::OK, "anthropic stream: {text}");
+    assert!(text.contains("event: message_start"), "{text}");
+    assert!(
+        text.contains("event: content_block_delta") || text.contains("event: message_stop"),
+        "{text}"
+    );
+    assert!(!text.contains("\"choices\""), "openai chunk leaked: {text}");
+}
+
+/// A request the gateway cannot route answers with the Anthropic envelope.
+#[tokio::test]
+#[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
+async fn live_anthropic_rejects_an_image_block() {
+    let (base, _app) = start_gateway().await;
+    let response = client()
+        .post(format!("{base}/v1/messages"))
+        .json(&json!({
+            "model": "auto",
+            "max_tokens": 64,
+            "messages": [{
+                "role": "user",
+                "content": [{"type": "image", "source": {"data": "AA=="}}],
+            }],
+        }))
+        .send()
+        .await
+        .expect("send");
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    let body: Value = response.json().await.expect("json body");
+    assert_eq!(body["type"], json!("error"), "{body}");
+    assert_eq!(
+        body["error"]["type"],
+        json!("invalid_request_error"),
+        "{body}"
+    );
+}
