@@ -174,7 +174,16 @@ jobs:
       - name: Run live integration tests (real network, real upstream fallback)
         env:
           FREEFLOW_LIVE_TESTS: "1"
-        run: cargo test --locked --test live -- --ignored --nocapture --test-threads=1
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            if cargo test --locked --test live -- --ignored --nocapture --test-threads=1; then
+              exit 0
+            fi
+            echo "live attempt ${attempt} failed against the free upstreams, retrying"
+            sleep 20
+          done
+          exit 1
 
   android:
     name: android arm64 build

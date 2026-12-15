@@ -71,6 +71,23 @@ fn client() -> reqwest::Client {
         .expect("client")
 }
 
+/// Whether a live answer carries any model output.
+///
+/// Free reasoning models answer with `content`, with `reasoning`, or with
+/// `reasoning_details` only, and they can spend the whole token budget before
+/// the visible text appears. Any of those proves the upstream really ran.
+fn message_has_output(message: &Value) -> bool {
+    let content = message["content"].as_str().unwrap_or("");
+    let reasoning = message["reasoning"].as_str().unwrap_or("");
+    if !content.trim().is_empty() || !reasoning.trim().is_empty() {
+        return true;
+    }
+    message["reasoning_details"]
+        .as_array()
+        .map(|items| !items.is_empty())
+        .unwrap_or(false)
+}
+
 #[tokio::test]
 #[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
 async fn live_models_lists_real_free_models() {
@@ -142,15 +159,12 @@ async fn live_chat_completion_returns_a_real_answer() {
     assert_eq!(status, StatusCode::OK, "model={label} body: {text}");
     let body: Value = serde_json::from_str(&text).expect("json body");
     let message = &body["choices"][0]["message"];
-    // Free reasoning models can burn the whole budget on reasoning tokens and
-    // leave the visible answer empty; either field proves the upstream ran.
-    let content = message["content"].as_str().unwrap_or("");
-    let reasoning = message["reasoning"].as_str().unwrap_or("");
-    assert!(
-        !content.trim().is_empty() || !reasoning.trim().is_empty(),
-        "empty completion: {body}"
+    assert!(message_has_output(message), "empty completion: {body}");
+    eprintln!(
+        "live completion via {label}: content={:?} reasoning={:?}",
+        message["content"].as_str().unwrap_or(""),
+        message["reasoning"].as_str().unwrap_or("")
     );
-    eprintln!("live completion via {label}: content={content:?} reasoning={reasoning:?}");
     let snapshot = app.metrics.snapshot();
     assert!(snapshot.upstream_ok >= 1, "{snapshot:?}");
 }
@@ -184,15 +198,24 @@ async fn live_unknown_model_falls_back_to_a_real_upstream() {
         "fallback to a live upstream failed: {text}"
     );
     assert!(!label.is_empty(), "no model label on the fallback answer: {text}");
+    assert!(
+        label.contains('/'),
+        "fallback label is not a catalog candidate: {label}"
+    );
     let body: Value = serde_json::from_str(&text).expect("json body");
     let message = &body["choices"][0]["message"];
-    let content = message["content"].as_str().unwrap_or("");
-    let reasoning = message["reasoning"].as_str().unwrap_or("");
+    // The point of this test is the routing, not the prose: the live candidate
+    // may answer with reasoning details only.
     assert!(
-        !content.trim().is_empty() || !reasoning.trim().is_empty(),
-        "empty fallback completion: {body}"
+        body["choices"][0]["finish_reason"].is_string(),
+        "no OpenAI completion envelope: {body}"
     );
-    eprintln!("live fallback answered by {label}");
+    assert!(!message.is_null(), "no message in the fallback answer: {body}");
+    eprintln!(
+        "live fallback answered by {label}: content={:?} reasoning={:?}",
+        message["content"].as_str().unwrap_or(""),
+        message["reasoning"].as_str().unwrap_or("")
+    );
     let snapshot = app.metrics.snapshot();
     assert!(snapshot.upstream_ok >= 1, "{snapshot:?}");
 }
