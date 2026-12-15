@@ -208,7 +208,7 @@ mod tests {
                  "function": {"name": "read_client", "arguments": "{\"pat"}}
             ]}}]}),
             json!({"choices": [{"delta": {"tool_calls": [
-                {"index": 0, "function": {"arguments": "h\":\"a\"}"}
+                {"index": 0, "function": {"arguments": "h\":\"a\"}"}}
             ]}}]}),
             json!({"choices": [{"delta": {"tool_calls": [
                 {"index": 1, "id": "c2", "type": "function",
