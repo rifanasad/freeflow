@@ -30,9 +30,11 @@ pub mod error;
 pub mod identity;
 pub mod metrics;
 pub mod model;
+pub mod opencode;
 pub mod probe;
 pub mod proxy;
 pub mod ratelimit;
+pub mod sse;
 
 pub use config::Config;
 pub use error::Error;
