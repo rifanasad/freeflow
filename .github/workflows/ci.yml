@@ -35,13 +35,13 @@ jobs:
           shared-key: check
 
       - name: Clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: cargo clippy --locked --all-targets --all-features -- -D warnings
 
       - name: Tests (offline unit tests; live tests are #[ignore]d)
-        run: cargo test --all-targets --all-features
+        run: cargo test --locked --all-targets --all-features
 
       - name: Release build
-        run: cargo build --release
+        run: cargo build --locked --release
 
       - name: Upload binary
         uses: actions/upload-artifact@v4
@@ -174,7 +174,7 @@ jobs:
       - name: Run live integration tests (real network, real upstream fallback)
         env:
           FREEFLOW_LIVE_TESTS: "1"
-        run: cargo test --test live -- --ignored --nocapture --test-threads=1
+        run: cargo test --locked --test live -- --ignored --nocapture --test-threads=1
 
   release:
     name: publish release binary

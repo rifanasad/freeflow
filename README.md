@@ -19,7 +19,7 @@ All building and testing happens in GitHub Actions on this public repo; nothing 
 | --- | --- |
 | `POST /v1/chat/completions` | OpenAI-compatible chat completions (streaming and not) |
 | `GET /v1/models` | Live catalog plus the virtual `auto` model |
-| `GET /v1/models/:id` | One model entry |
+| `GET /v1/models/*id` | One model entry (accepts `oc/...` and `kilo/...` ids) |
 | `GET /healthz` | Liveness |
 | `GET /readyz` | Readiness (catalog populated, egress available) |
 | `GET /metrics` | Prometheus text exposition |
@@ -59,9 +59,9 @@ Configuration: `config.example.toml` documents every field; environment override
 
 `.github/workflows/ci.yml`:
 
-- `check` — `cargo clippy --all-targets -- -D warnings`, `cargo test` (offline unit tests), release build, binary artifact.
+- `check` — `cargo clippy --locked --all-targets --all-features -- -D warnings`, `cargo test --locked` (offline unit tests), locked release build, binary artifact. `Cargo.lock` is committed, so every runner resolves the exact same dependency tree.
 - `smoke` — runs the release binary, checks health/readiness/models/metrics/admin auth/validation envelopes via curl.
-- `e2e` — **live, no mocks**: `FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored` starts the gateway in-process and makes real chat completions (plain and streaming) against the real free upstreams, exercising the real 429-fallback path.
+- `e2e` — **live, no mocks**: `FREEFLOW_LIVE_TESTS=1 cargo test --locked --test live -- --ignored` starts the gateway in-process and makes real chat completions (plain, streaming and fallback) against the real free upstreams, including a request for a model id that does not exist so the gateway has to fall through to a live candidate.
 
 ## License
 
