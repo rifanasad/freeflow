@@ -36,6 +36,7 @@ impl Default for Config {
         let mut providers = BTreeMap::new();
         providers.insert("opencode".to_string(), ProviderConfig::opencode());
         providers.insert("kilo".to_string(), ProviderConfig::kilo());
+        providers.insert("pollinations".to_string(), ProviderConfig::pollinations());
         Self {
             server: ServerConfig::default(),
             routing: RoutingConfig::default(),
@@ -149,7 +150,7 @@ mod tests {
         config.validate().expect("default config");
         assert_eq!(config.server.bind, "127.0.0.1:8790");
         assert!(config.egress.direct);
-        assert_eq!(config.enabled_providers().len(), 2);
+        assert_eq!(config.enabled_providers().len(), 3);
     }
 
     #[test]

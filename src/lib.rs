@@ -10,6 +10,7 @@
 //! * [`api`] — axum router, OpenAI wire format, admin surface.
 //! * [`anthropic`] — Anthropic Messages compatibility (`POST /v1/messages`).
 //! * [`dispatch`] — candidate resolution, attempt ladder, streaming commit.
+//! * [`pollinations`] — anonymous-lane payload compaction for the fallback.
 //! * [`cache`] — TTL cache plus request coalescing (singleflight).
 //! * [`catalog`] — provider model catalog with static bootstrap fallback.
 //! * [`egress`] — pooled reqwest clients, one per proxy.
@@ -31,6 +32,7 @@ pub mod identity;
 pub mod metrics;
 pub mod model;
 pub mod opencode;
+pub mod pollinations;
 pub mod probe;
 pub mod proxy;
 pub mod ratelimit;

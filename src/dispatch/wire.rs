@@ -19,6 +19,8 @@ use crate::proxy::Lease;
 
 /// The provider that gets the OpenCode identity lane.
 const OPENCODE_PROVIDER: &str = "opencode";
+/// The provider whose requests are compacted for the anonymous endpoint.
+const POLLINATIONS_PROVIDER: &str = "pollinations";
 
 /// A finished buffered attempt.
 pub(crate) struct Buffered {
@@ -60,6 +62,7 @@ pub(crate) async fn send(
     let label = candidate.label();
     let direct = matches!(&slot, Slot::Direct);
     let opencode_lane = candidate.provider == OPENCODE_PROVIDER;
+    let pollinations_lane = candidate.provider == POLLINATIONS_PROVIDER;
     let client = {
         let egress = app.egress.read().await;
         match &slot {
@@ -69,11 +72,14 @@ pub(crate) async fn send(
     };
 
     // The OpenCode gate only answers the official CLI shape, so that lane's
-    // body carries the preamble, the tool catalogue and the stream fields.
+    // body carries the preamble, the tool catalogue and the stream fields. The
+    // Pollinations lane instead compacts the body to the anonymous budget.
     let base_body = request.upstream_body(candidate);
     let (body_value, aliases) = if opencode_lane {
         let injection = crate::opencode::inject(&base_body);
         (injection.body, injection.aliases)
+    } else if pollinations_lane {
+        (crate::pollinations::compact(&base_body, false), BTreeMap::new())
     } else {
         (base_body, BTreeMap::new())
     };

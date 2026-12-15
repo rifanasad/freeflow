@@ -104,6 +104,26 @@ impl ProviderConfig {
         }
     }
 
+    /// Pollinations anonymous lane: the last-resort free fallback.
+    ///
+    /// No listing endpoint and no auth: the anonymous Classic API is keyed by
+    /// IP, so the bootstrap model is the canonical fast id and the egress pool
+    /// supplies the rotation.
+    pub fn pollinations() -> Self {
+        Self {
+            prefix: "poll".to_string(),
+            base_url: "https://text.pollinations.ai".to_string(),
+            chat_path: "/openai".to_string(),
+            models_url: None,
+            api_key: None,
+            identity: false,
+            enabled: true,
+            free_only: false,
+            headers: BTreeMap::new(),
+            models: vec!["openai-fast".to_string(), "openai".to_string()],
+        }
+    }
+
     /// Full URL for a chat completion.
     pub fn chat_url(&self) -> String {
         format!(
