@@ -106,21 +106,22 @@ impl ProviderConfig {
 
     /// Pollinations anonymous lane: the last-resort free fallback.
     ///
-    /// No listing endpoint and no auth: the anonymous Classic API is keyed by
-    /// IP, so the bootstrap model is the canonical fast id and the egress pool
-    /// supplies the rotation.
+    /// No auth: the anonymous Classic API is keyed by IP, so the egress pool
+    /// supplies the rotation. The listing endpoint publishes exactly the models
+    /// the anonymous lane serves, so the catalog curates itself; the bootstrap
+    /// is the one id it publishes today, kept for a dead listing.
     pub fn pollinations() -> Self {
         Self {
             prefix: "poll".to_string(),
             base_url: "https://text.pollinations.ai".to_string(),
             chat_path: "/openai".to_string(),
-            models_url: None,
+            models_url: Some("https://text.pollinations.ai/openai/models".to_string()),
             api_key: None,
             identity: false,
             enabled: true,
             free_only: false,
             headers: BTreeMap::new(),
-            models: vec!["openai-fast".to_string(), "openai".to_string()],
+            models: vec!["openai-fast".to_string()],
         }
     }
 

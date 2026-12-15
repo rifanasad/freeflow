@@ -82,10 +82,13 @@ impl Error {
     }
 
     /// Whether another egress or candidate could plausibly succeed.
+    ///
+    /// `402` is included: the Pollinations anonymous lane answers a per-network
+    /// `FREE_LIMIT` with it, and a different egress IP is a fresh window.
     pub fn retryable(&self) -> bool {
         match self {
             Self::Upstream { status, .. } => {
-                matches!(*status, 401 | 403 | 408 | 409 | 425 | 429 | 500..=599)
+                matches!(*status, 401 | 402 | 403 | 408 | 409 | 425 | 429 | 500..=599)
             }
             Self::Transport(_) | Self::Io(_) | Self::Timeout(_) => true,
             _ => false,

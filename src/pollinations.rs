@@ -205,10 +205,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn body() -> Value {
-        json!({"model": "openai-fast", "messages": [{"role": "user", "content": "hi"}]})
-    }
-
     #[test]
     fn merges_system_and_keeps_the_recent_window() {
         let mut messages = vec![json!({"role": "system", "content": "rule one"})];

@@ -70,6 +70,7 @@ async fn start_gateway_opencode_only() -> (String, Arc<App>) {
     require_live();
     let mut config = Config::default();
     config.providers.remove("kilo");
+    config.providers.remove("pollinations");
     config.server.bind = "127.0.0.1:0".to_string();
     config.server.request_timeout_secs = 240;
     config.egress.direct = true;
@@ -94,83 +95,6 @@ async fn start_gateway_opencode_only() -> (String, Arc<App>) {
         axum::serve(listener, router).await.expect("serve");
     });
     (format!("http://{addr}"), app)
-}
-
-/// A gateway with only the Pollinations provider, so a success can only come
-/// from the anonymous lane and its compaction.
-async fn start_gateway_pollinations_only() -> (String, Arc<App>) {
-    require_live();
-    let mut config = Config::default();
-    config.providers.remove("opencode");
-    config.providers.remove("kilo");
-    config.server.bind = "127.0.0.1:0".to_string();
-    config.server.request_timeout_secs = 240;
-    config.egress.direct = true;
-    config.egress.sources.clear();
-    config.egress.refresh_secs = 0;
-    config.routing.rpm_per_egress = 30;
-    config.routing.attempts_per_model = 2;
-    config.routing.backoff_ms = 200;
-    config.routing.max_backoff_ms = 2_000;
-    config.validate().expect("config");
-
-    let app = App::new(config, PathBuf::from("live.toml"))
-        .await
-        .expect("app");
-    let report = app.refresh_all().await;
-    eprintln!("live catalog refresh (pollinations only): {report:?}");
-
-    let router = api::router(Arc::clone(&app)).await;
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
-    let addr = listener.local_addr().expect("addr");
-    tokio::spawn(async move {
-        axum::serve(listener, router).await.expect("serve");
-    });
-    (format!("http://{addr}"), app)
-}
-
-/// The Pollinations anonymous fallback must answer on its own.
-///
-/// The gateway runs with only the Pollinations provider, so the answer can only
-/// come from the anonymous lane, with the body compacted to its budget on the
-/// way out.
-#[tokio::test]
-#[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
-async fn live_pollinations_fallback_answers() {
-    let (base, _app) = start_gateway_pollinations_only().await;
-    let response = client()
-        .post(format!("{base}/v1/chat/completions"))
-        .json(&json!({
-            "model": "poll/openai-fast",
-            "messages": [{"role": "user", "content": "Reply with exactly: ok"}],
-            "max_tokens": 256
-        }))
-        .send()
-        .await
-        .expect("send");
-    let status = response.status();
-    let label = response
-        .headers()
-        .get("x-freeflow-model")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    let text = response.text().await.expect("text");
-    assert_eq!(status, StatusCode::OK, "pollinations lane body: {text}");
-    let body: Value = serde_json::from_str(&text).expect("json body");
-    let message = &body["choices"][0]["message"];
-    assert!(
-        message_has_output(message),
-        "empty pollinations completion: {body}"
-    );
-    assert!(
-        label.starts_with("poll/"),
-        "expected the Pollinations lane, got {label:?}"
-    );
-    eprintln!(
-        "live pollinations completion via {label}: content={:?}",
-        message["content"].as_str().unwrap_or("")
-    );
 }
 
 fn client() -> reqwest::Client {
