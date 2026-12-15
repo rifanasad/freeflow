@@ -206,12 +206,14 @@ mod tests {
 
     #[test]
     fn probe_targets_keep_the_legacy_url_last_and_drop_duplicates() {
-        let mut egress = EgressConfig::default();
-        egress.probe_urls = vec![
-            "https://a.example/head".to_string(),
-            "https://a.example/head".to_string(),
-        ];
-        egress.probe_url = "https://legacy.example/head".to_string();
+        let egress = EgressConfig {
+            probe_urls: vec![
+                "https://a.example/head".to_string(),
+                "https://a.example/head".to_string(),
+            ],
+            probe_url: "https://legacy.example/head".to_string(),
+            ..Default::default()
+        };
         let targets = egress.probe_targets();
         assert_eq!(
             targets,
