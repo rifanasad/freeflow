@@ -40,6 +40,9 @@ jobs:
       - name: Tests (offline unit tests; live tests are #[ignore]d)
         run: cargo test --locked --all-targets --all-features
 
+      - name: Build the library examples
+        run: cargo build --locked --examples
+
       - name: Release build
         run: cargo build --locked --release
 

@@ -138,6 +138,12 @@ async fn probe_one(
     };
     let started = Instant::now();
     for target in targets {
+        // A target that burned the whole budget means the tunnel is dead,
+        // not that this one origin is unreachable. Trying the next target
+        // would only multiply the sweep time.
+        if started.elapsed() >= budget {
+            break;
+        }
         match client.head(target).timeout(budget).send().await {
             Ok(response) if status_is_alive(response.status().as_u16()) => {
                 return ProbeOutcome::Alive {
@@ -147,12 +153,6 @@ async fn probe_one(
             }
             Ok(_) => continue,
             Err(_) => continue,
-        }
-        // A target that burned the whole budget means the tunnel is dead,
-        // not that this one origin is unreachable. Trying the next target
-        // would only multiply the sweep time.
-        if started.elapsed() >= budget {
-            break;
         }
     }
     ProbeOutcome::Dead { key }

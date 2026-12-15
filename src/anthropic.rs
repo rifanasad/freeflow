@@ -134,10 +134,10 @@ fn join_text_blocks(blocks: &[Value], context: &str) -> Result<String, Error> {
     for block in blocks {
         let entry = block.as_object()
             .ok_or_else(|| bad(format!("{context} content blocks must be objects")))?;
-        let kind = match entry.get("type").and_then(Value::as_str) {
-            Some(kind) => kind,
-            None => "unknown",
-        };
+        let kind = entry
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
         if kind != "text" {
             return Err(bad(format!("unsupported {context} block type: {kind}")));
         }
@@ -253,14 +253,11 @@ fn text_from(value: &Value) -> String {
 
 /// Reasoning carried by an upstream message, including the block form.
 fn reasoning_from(entry: &Value) -> String {
-    match entry.get("reasoning") {
-        Some(value) => {
-            let direct = text_from(value);
-            if !direct.is_empty() {
-                return direct;
-            }
+    if let Some(value) = entry.get("reasoning") {
+        let direct = text_from(value);
+        if !direct.is_empty() {
+            return direct;
         }
-        None => {}
     }
     entry
         .get("reasoning_details")

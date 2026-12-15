@@ -52,8 +52,6 @@ async fn main() -> freeflow::Result<()> {
     println!("  chat:    http://{bind}/v1/chat/completions");
     println!("  metrics: http://{bind}/metrics");
 
-    axum::serve(listener, router)
-        .await
-        .map_err(|error| freeflow::Error::Config(format!("serve: {error}")))?;
+    axum::serve(listener, router).await?;
     Ok(())
 }
