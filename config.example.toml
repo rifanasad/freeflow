@@ -101,12 +101,23 @@ models_url = "https://opencode.ai/zen/v1/models"
 api_key = "public"
 identity = true
 enabled = true
+# Keep only the models the listing prices at zero; the anonymous free lane
+# rejects the paid tiers, so advertising them would only waste attempts.
+free_only = true
 headers = {}
+# Bootstrap fallback for when the listing endpoint is down: the free set the
+# live listing advertises with a zero price.
 models = [
-  "deepseek-v4.1-flash-free",
   "mimo-v2.6-flash-free",
+  "deepseek-v4.1-flash-free",
+  "iceman-free",
+  "nemotron-3.5-super-vl-free",
+  "jev-1.13-free",
   "nemotron-3.5-lightning-free",
   "hy4-flash-free",
+  "subq-savant-1.4-free",
+  "muse-ember-1.1-free",
+  "flint-v1.1-free",
   "big-pickle",
 ]
 

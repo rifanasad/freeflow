@@ -64,6 +64,38 @@ async fn start_gateway_with(admin_token: &str) -> (String, Arc<App>) {
     (format!("http://{addr}"), app)
 }
 
+/// A gateway with only the OpenCode provider: no other lane can answer, so
+/// every success or failure is attributable to the Zen free tier.
+async fn start_gateway_opencode_only() -> (String, Arc<App>) {
+    require_live();
+    let mut config = Config::default();
+    config.providers.remove("kilo");
+    config.server.bind = "127.0.0.1:0".to_string();
+    config.server.request_timeout_secs = 240;
+    config.egress.direct = true;
+    config.egress.sources.clear();
+    config.egress.refresh_secs = 0;
+    config.routing.rpm_per_egress = 30;
+    config.routing.attempts_per_model = 2;
+    config.routing.backoff_ms = 200;
+    config.routing.max_backoff_ms = 2_000;
+    config.validate().expect("config");
+
+    let app = App::new(config, PathBuf::from("live.toml"))
+        .await
+        .expect("app");
+    let report = app.refresh_all().await;
+    eprintln!("live catalog refresh (opencode only): {report:?}");
+
+    let router = api::router(Arc::clone(&app)).await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.expect("serve");
+    });
+    (format!("http://{addr}"), app)
+}
+
 fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .timeout(Duration::from_secs(300))
@@ -169,30 +201,20 @@ async fn live_chat_completion_returns_a_real_answer() {
     assert!(snapshot.upstream_ok >= 1, "{snapshot:?}");
 }
 
-/// The OpenCode Zen lane must answer an `oc/*` model itself.
+/// The OpenCode free lane must answer on its own.
 ///
-/// Fallback stays enabled, so if the gate rejects or drops the request the
-/// ladder falls through to Kilo and the answer carries a `kilo/` label; the
-/// `oc/` assertion below then fails and the log says the Zen lane did not
-/// answer. A pass therefore proves the Zen lane end to end, not the fallback.
+/// The gateway runs with the Kilo provider removed, so no other lane can
+/// answer: a success can only come from Zen, and a failure carries the last
+/// upstream error in the body. Fallback across the curated free models stays
+/// on — that fall-through is the unlimited-access behaviour under test.
 #[tokio::test]
 #[ignore = "live upstreams; run with FREEFLOW_LIVE_TESTS=1 cargo test --test live -- --ignored"]
 async fn live_opencode_zen_answers_an_opencode_model() {
-    let (base, app) = start_gateway().await;
-    let Some(oc_model) = app
-        .catalog
-        .snapshot()
-        .iter()
-        .find(|model| model.prefix == "oc")
-        .map(|model| model.id.clone())
-    else {
-        panic!("no oc/* model in the live catalogue");
-    };
-
+    let (base, app) = start_gateway_opencode_only().await;
     let response = client()
         .post(format!("{base}/v1/chat/completions"))
         .json(&json!({
-            "model": oc_model,
+            "model": "oc/deepseek-v4.1-flash-free",
             "messages": [{"role": "user", "content": "Reply with exactly: ok"}],
             "max_tokens": 256,
             "temperature": 0.0
@@ -208,17 +230,18 @@ async fn live_opencode_zen_answers_an_opencode_model() {
         .unwrap_or("")
         .to_string();
     let text = response.text().await.expect("text");
-    assert_eq!(status, StatusCode::OK, "model={label} body: {text}");
+    assert_eq!(status, StatusCode::OK, "zen lane body: {text}");
     let body: Value = serde_json::from_str(&text).expect("json body");
     let message = &body["choices"][0]["message"];
+    assert!(message_has_output(message), "empty zen completion: {body}");
     assert!(
         label.starts_with("oc/"),
-        "the OpenCode Zen lane did not answer {oc_model}; fell back to {label:?}"
+        "expected the Zen lane, got {label:?}"
     );
-    assert!(message_has_output(message), "empty zen completion: {body}");
     eprintln!(
-        "live zen completion via {label}: content={:?}",
-        message["content"].as_str().unwrap_or("")
+        "live zen completion via {label}: content={:?} reasoning={:?}",
+        message["content"].as_str().unwrap_or(""),
+        message["reasoning"].as_str().unwrap_or("")
     );
     let snapshot = app.metrics.snapshot();
     assert!(snapshot.upstream_ok >= 1, "{snapshot:?}");
