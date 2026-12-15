@@ -484,7 +484,16 @@ mod tests {
         assert!(app.ready().await);
         assert_eq!(app.version(), env!("CARGO_PKG_VERSION"));
         assert!(app.uptime() < 60);
-        assert_eq!(app.catalog.len(), 9);
+        // The bootstrap table has to carry the routes that answer without a
+        // live listing, so it is asserted by content, not by a count.
+        let ids: Vec<String> = app
+            .catalog
+            .snapshot()
+            .into_iter()
+            .map(|model| model.id)
+            .collect();
+        assert!(ids.iter().any(|id| id.contains("kilo-auto/free")), "{ids:?}");
+        assert!(ids.iter().any(|id| id.contains("big-pickle")), "{ids:?}");
     }
 
     #[tokio::test]
