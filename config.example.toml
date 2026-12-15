@@ -28,6 +28,10 @@ backoff_ms = 120
 max_backoff_ms = 2000
 # Requests per minute allowed per egress endpoint.
 rpm_per_egress = 120
+# Window in which a connect failure is retried on the same model. A mobile
+# network drops routes for seconds at a time; failing the client on the first
+# "no route to host" turns a blip into an outage. 0 disables the window.
+transport_retry_secs = 60
 
 [egress]
 # Send requests directly (no proxy) when the pool has nothing usable.

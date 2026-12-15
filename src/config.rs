@@ -87,6 +87,12 @@ pub struct RoutingConfig {
     pub max_backoff_ms: u64,
     /// Requests per minute allowed per egress endpoint.
     pub rpm_per_egress: u32,
+    /// Window in which transport failures are retried on the same candidate.
+    ///
+    /// A mobile network drops routes for a few seconds at a time; failing the
+    /// client on the first `No route to host` turns a blip into an outage.
+    /// Zero disables the retry window.
+    pub transport_retry_secs: u64,
 }
 
 impl Default for RoutingConfig {
@@ -100,6 +106,7 @@ impl Default for RoutingConfig {
             backoff_ms: 120,
             max_backoff_ms: 2_000,
             rpm_per_egress: 120,
+            transport_retry_secs: 60,
         }
     }
 }
@@ -329,6 +336,11 @@ impl Config {
                 if rpm > 0 {
                     self.routing.rpm_per_egress = rpm;
                 }
+            }
+        }
+        if let Ok(value) = std::env::var("FREEFLOW_TRANSPORT_RETRY_SECS") {
+            if let Ok(secs) = value.parse::<u64>() {
+                self.routing.transport_retry_secs = secs;
             }
         }
         if let Ok(value) = std::env::var("FREEFLOW_PROBE_URL") {

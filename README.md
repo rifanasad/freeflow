@@ -47,7 +47,7 @@ curl -sS http://127.0.0.1:8790/v1/chat/completions \
   -d '{"model":"auto","messages":[{"role":"user","content":"hi"}],"max_tokens":32}'
 ```
 
-Configuration: `config.example.toml` documents every field; environment overrides are `FREEFLOW_BIND`, `FREEFLOW_ADMIN_TOKEN`, `FREEFLOW_DIRECT`, `FREEFLOW_RPM`, `FREEFLOW_PROXY_SOURCES`, `FREEFLOW_PROBE_URL`, `FREEFLOW_REQUIRE_VERIFIED`, `FREEFLOW_PROBE_BATCH`, `FREEFLOW_MODELS`, plus `RUST_LOG`.
+Configuration: `config.example.toml` documents every field; environment overrides are `FREEFLOW_BIND`, `FREEFLOW_ADMIN_TOKEN`, `FREEFLOW_DIRECT`, `FREEFLOW_RPM`, `FREEFLOW_PROXY_SOURCES`, `FREEFLOW_PROBE_URL`, `FREEFLOW_REQUIRE_VERIFIED`, `FREEFLOW_PROBE_BATCH`, `FREEFLOW_TRANSPORT_RETRY_SECS`, `FREEFLOW_MODELS`, plus `RUST_LOG`.
 
 ## How it stays fast and unblocked
 
@@ -56,6 +56,7 @@ Configuration: `config.example.toml` documents every field; environment override
 - Proxy lists from multiple free sources, deduplicated, public-IP-only (loopback/RFC1918 rejected), swept continuously.
 - **Verified pool**: list membership is not liveness. A background cycle probes a bounded batch of entries (`probe_batch`, `probe_concurrency` at once, `probe_timeout_secs` each) against `probe_url`; `200`, `401`, `403` and `429` count as a working tunnel, everything else parks the entry for `cooldown_secs`. With `require_verified = true` only proven endpoints are leased, so a dead list can no longer turn every request into a `502`.
 - **Direct fallback**: when no endpoint has passed a probe, requests go out directly instead of stalling behind dead proxies.
+- **Dropped routes**: a connect failure says nothing about the model, so the same candidate is retried with backoff for `transport_retry_secs`; the error body carries the full transport chain (`no route to host`, certificate problem, proxy handshake) instead of a bare "error sending request".
 - Model catalog refreshed in the background from each provider's `/models`, with the configured bootstrap models as fallback so routing works even when a listing is down.
 
 ## CI

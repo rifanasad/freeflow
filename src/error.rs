@@ -1,5 +1,6 @@
 //! Error type shared by every layer, rendered as an OpenAI-style envelope.
 
+use std::error::Error as StdError;
 use std::time::Duration;
 
 use axum::http::StatusCode;
@@ -105,15 +106,36 @@ impl Error {
 
 impl From<reqwest::Error> for Error {
     fn from(value: reqwest::Error) -> Self {
+        let chain = describe_chain(&value);
         let message = if value.is_timeout() {
-            format!("timeout: {value}")
+            format!("timeout: {chain}")
         } else if value.is_connect() {
-            format!("connect: {value}")
+            format!("connect: {chain}")
         } else {
-            value.to_string()
+            chain
         };
         Self::Transport(message)
     }
+}
+
+/// Flatten an error and its sources into one line.
+///
+/// `reqwest` keeps the interesting part in the source chain: the top level
+/// only says "error sending request", while the cause is "No route to host",
+/// a certificate problem or a proxy handshake error. The whole chain is kept,
+/// because on a phone the difference between those causes decides what to
+/// fix next.
+fn describe_chain(error: &dyn StdError) -> String {
+    let mut parts = vec![error.to_string()];
+    let mut source = error.source();
+    while let Some(err) = source {
+        let text = err.to_string();
+        if !parts.contains(&text) {
+            parts.push(text);
+        }
+        source = err.source();
+    }
+    parts.join(": ")
 }
 
 impl IntoResponse for Error {
