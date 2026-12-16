@@ -33,10 +33,13 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
+        // OpenCode-only by default: the Zen free tier is the lane under test,
+        // and its unlimited access comes from per-attempt identity rotation,
+        // egress rotation and fall-through across the free models. Kilo and
+        // Pollinations stay implemented (and unit-tested) but are not wired in;
+        // re-adding one is a single `providers.insert` line.
         let mut providers = BTreeMap::new();
         providers.insert("opencode".to_string(), ProviderConfig::opencode());
-        providers.insert("kilo".to_string(), ProviderConfig::kilo());
-        providers.insert("pollinations".to_string(), ProviderConfig::pollinations());
         Self {
             server: ServerConfig::default(),
             routing: RoutingConfig::default(),
@@ -150,7 +153,8 @@ mod tests {
         config.validate().expect("default config");
         assert_eq!(config.server.bind, "127.0.0.1:8790");
         assert!(config.egress.direct);
-        assert_eq!(config.enabled_providers().len(), 3);
+        assert_eq!(config.enabled_providers().len(), 1);
+        assert!(config.providers.contains_key("opencode"));
     }
 
     #[test]
