@@ -492,7 +492,8 @@ mod tests {
             .into_iter()
             .map(|model| model.id)
             .collect();
-        assert!(ids.iter().any(|id| id.contains("kilo-auto/free")), "{ids:?}");
+        // OpenCode-only default: the bootstrap has to carry a Zen route that
+        // answers without a live listing.
         assert!(ids.iter().any(|id| id.contains("big-pickle")), "{ids:?}");
     }
 
